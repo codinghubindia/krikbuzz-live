@@ -1,0 +1,13 @@
+# Build Vite + React + Tailwind PWA frontend
+FROM node:24-slim AS build
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend ./
+RUN npm run build
+
+# Serve static assets + reverse proxy /api & /ws via Caddy 2
+FROM caddy:2-alpine AS runtime
+COPY --from=build /app/frontend/dist /srv
+COPY infrastructure/Caddyfile /etc/caddy/Caddyfile
+EXPOSE 80 443

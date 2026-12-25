@@ -1,0 +1,266 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Big Shoulders Display", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-editorial: "Fraunces", Georgia, "Times New Roman", serif;
+}
+
+/* Single Signature Theme — Transparent Anime Stadium Glass (No Blur) */
+:root {
+  --bg-app: #10241c;
+  --bg-surface: transparent;
+  --bg-elevated: transparent;
+  --border: rgba(255, 255, 255, 0.34);
+  --border-strong: rgba(255, 255, 255, 0.58);
+  --text-primary: #ffffff;
+  --text-secondary: #f1f5f9;
+  --text-muted: #e2e8f0;
+
+  /* Vivid High-Contrast Accents against the anime stadium */
+  --accent-turf: #4ade80;
+  --accent-turf-soft: rgba(74, 222, 128, 0.22);
+  --accent-gold: #ffd166;
+  --accent-gold-bright: #ffd166;
+  --accent-gold-soft: rgba(255, 209, 102, 0.24);
+  --accent-live: #4ade80;
+  --accent-live-soft: rgba(74, 222, 128, 0.22);
+  --accent-wicket: #ef4444;
+  --accent-wicket-soft: rgba(239, 68, 68, 0.26);
+  --accent-six: #38bdf8;
+  --accent-six-soft: rgba(56, 189, 248, 0.24);
+  --accent-four: #fbbf24;
+  --accent-four-soft: rgba(251, 191, 36, 0.24);
+  --accent-ind: #60a5fa;
+  --accent-aus: #ffd166;
+  --on-gold: #0b1912;
+
+  /* Refined Transparent Card Tokens (No Blur) */
+  --card-glass: transparent;
+  --card-glass-header: transparent;
+  --card-glass-hero: transparent;
+  --card-glass-border: rgba(255, 255, 255, 0.34);
+  --elevated-glass: transparent;
+  --card-shadow: none;
+  --text-shadow-crisp: 0 2px 6px rgba(0, 0, 0, 0.78), 0 1px 2px rgba(0, 0, 0, 0.92);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+  text-shadow: var(--text-shadow-crisp);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+/* Full-bleed crystal-clear anime stadium with slow cinematic Ken Burns drift */
+@keyframes stadium-drift {
+  0% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-1.4%, -0.9%, 0);
+  }
+  100% {
+    transform: scale(1.05) translate3d(1.1%, -0.4%, 0);
+  }
+}
+
+@keyframes sunbeam-breathe {
+  0% {
+    opacity: 0.28;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0.56;
+    transform: scale(1.08) translate3d(-2%, 2%, 0);
+  }
+}
+
+.app-ambient {
+  position: relative;
+  background-color: var(--bg-app);
+  overflow-x: clip;
+}
+.app-ambient::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(8, 20, 28, 0.44) 0%,
+      rgba(8, 20, 24, 0.36) 45%,
+      rgba(8, 24, 16, 0.62) 100%
+    ),
+    url('/assets/stadium-anime.jpg');
+  background-size: cover;
+  background-position: center center;
+  animation: stadium-drift 36s ease-in-out infinite alternate;
+  will-change: transform;
+  transition: filter 2.2s ease;
+}
+/* Dynamic time-of-day stadium moods (pure CSS, zero extra image bytes!) */
+.app-ambient[data-phase="powerplay"]::before {
+  filter: saturate(1.12) brightness(1.04) hue-rotate(-6deg);
+}
+.app-ambient[data-phase="middle"]::before {
+  filter: saturate(1.06) brightness(0.98);
+}
+.app-ambient[data-phase="death"]::before {
+  filter: saturate(1.2) brightness(0.84) sepia(0.22);
+}
+.app-ambient[data-phase="superover"]::before {
+  filter: saturate(1.25) brightness(0.68) hue-rotate(18deg);
+}
+/* Subtle sunlit golden flare sweeping gently from the upper-right clouds */
+.app-ambient::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 55% 48% at 86% 18%,
+    rgba(255, 224, 150, 0.26) 0%,
+    rgba(255, 200, 120, 0.08) 45%,
+    transparent 72%
+  );
+  animation: sunbeam-breathe 18s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+  transition: background 2.2s ease;
+}
+.app-ambient[data-phase="death"]::after {
+  background: radial-gradient(
+    ellipse 60% 52% at 84% 22%,
+    rgba(251, 146, 60, 0.34) 0%,
+    rgba(239, 68, 68, 0.14) 48%,
+    transparent 74%
+  );
+}
+.app-ambient[data-phase="superover"]::after {
+  background: radial-gradient(
+    ellipse 62% 52% at 50% 14%,
+    rgba(96, 165, 250, 0.3) 0%,
+    rgba(129, 140, 248, 0.12) 48%,
+    transparent 76%
+  );
+}
+/* Only lift normal flow children above the fixed backdrop — NEVER override .fixed or .sticky! */
+.app-ambient > main {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-ambient::before,
+  .app-ambient::after {
+    animation: none;
+    transform: none;
+  }
+}
+
+/* Fully transparent cards with softer hairlines and ZERO blur */
+.surface-card {
+  background: transparent;
+  border: 1px solid var(--card-glass-border);
+  border-radius: 14px;
+}
+
+.surface-elevated {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 10px;
+}
+
+/* Hero scoreboard — fully transparent over the anime stadium */
+.pitch-hero {
+  position: relative;
+  overflow: hidden;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 16px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.pitch-hero::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--accent-six) 0%,
+    var(--accent-gold-bright) 52%,
+    var(--accent-turf) 100%
+  );
+  z-index: 2;
+}
+
+.eyebrow {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Clear dark text inside bright gold buttons/active states without dark halo */
+[class*="text-[var(--on-gold)]"],
+[class*="text-[#0b1912]"] {
+  text-shadow: none;
+}
+[class*="text-[var(--on-gold)]"]:hover,
+[class*="hover:text-[#0b1912]"]:hover {
+  text-shadow: none;
+}
+input::placeholder {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.35);
+  border-radius: 9999px;
+}

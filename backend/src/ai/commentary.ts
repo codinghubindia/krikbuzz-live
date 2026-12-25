@@ -1,0 +1,296 @@
+import { teams } from '../match.ts';
+import type { Ball } from '../engine.ts';
+import type { EventBus } from '../redis/bus.ts';
+import type { AiGateway } from './gateway.ts';
+import type { AiArtifactRepository, CommentaryRecord } from './repository.ts';
+
+const ALL_PLAYERS = [...teams.IND, ...teams.AUS];
+
+/**
+ * Deterministic factual fallback shown ONLY when AI is unavailable or quota-capped.
+ * Always explicitly tagged source: 'fallback' — never misrepresented as AI commentary.
+ */
+export function formatDeterministicCommentary(ball: Ball): string {
+  const overBall = `${ball.over - 1}.${ball.isLegal ? ball.ball : ball.ball - 1}`;
+  if (ball.isWicket) {
+    const how = ball.wicket === 'runOut' ? `run out` : `${ball.wicket} by ${ball.bowler}`;
+    return `${overBall} WICKET! ${ball.dismissed} is ${how}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  if (ball.extraType === 'wide') {
+    return `${overBall} ${ball.bowler} bowls a wide to ${ball.batter}, +${ball.runs} extra${ball.runs > 1 ? 's' : ''}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  if (ball.extraType === 'noBall') {
+    return `${overBall} No-ball from ${ball.bowler} to ${ball.batter}, +${ball.runs} run${ball.runs === 1 ? '' : 's'}. Free hit coming up!`;
+  }
+  if (ball.extraType === 'bye' || ball.extraType === 'legBye') {
+    const label = ball.extraType === 'legBye' ? 'leg bye' : 'bye';
+    return `${overBall} ${ball.runs} ${label}${ball.runs === 1 ? '' : 's'} off ${ball.bowler} to ${ball.batter}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  if (ball.batterRuns === 6) {
+    return `${overBall} SIX! ${ball.batter} sends ${ball.bowler} over the rope. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  if (ball.batterRuns === 4) {
+    return `${overBall} FOUR! ${ball.batter} finds the boundary off ${ball.bowler}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  if (ball.runs === 0) {
+    return `${overBall} Dot ball. ${ball.bowler} keeps ${ball.batter} quiet. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+  }
+  return `${overBall} ${ball.batter} takes ${ball.runs} run${ball.runs === 1 ? '' : 's'} off ${ball.bowler}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+}
+
+/**
+ * Validates that generated commentary only references players involved in this delivery
+ * and does not falsely claim a wicket, four, or six.
+ */
+export function validateCommentaryFacts(text: string, ball: Ball): boolean {
+  const cleaned = text.trim();
+  if (cleaned.length < 8 || cleaned.length > 220) return false;
+
+  const allowed = new Set(
+    [ball.batter, ball.nonStriker, ball.bowler, ball.dismissed].filter(Boolean) as string[],
+  );
+  for (const player of ALL_PLAYERS) {
+    if (allowed.has(player)) continue;
+    const re = new RegExp(`\\b${player}\\b`, 'i');
+    if (re.test(cleaned)) return false;
+  }
+
+  const lower = cleaned.toLowerCase();
+  // Ensure the commentary actually names both key actors from this delivery.
+  if (!lower.includes(ball.batter.toLowerCase()) || !lower.includes(ball.bowler.toLowerCase())) {
+    return false;
+  }
+
+  // Strip the score (e.g. "158/3") and over notation (e.g. "18.6") before checking digit claims.
+  const withoutScoreAndOver = lower
+    .replace(/\b\d+\s*\/\s*\d+\b/g, ' ')
+    .replace(/\b\d+\.\d+\b/g, ' ');
+
+  if (
+    !ball.isWicket &&
+    /\b(?:wicket|caught|bowled|lbw|stumped|run\s+out|hit\s+wicket|dismissed|strikes!|strikes\b)/.test(
+      withoutScoreAndOver,
+    )
+  ) {
+    return false;
+  }
+  if (ball.batterRuns !== 6 && /\b(?:six|sixes|maximum|6\s+runs?)\b/.test(withoutScoreAndOver)) {
+    return false;
+  }
+  const hasBoundaryFour =
+    ball.batterRuns === 4 || (ball.extraType !== null && ball.extras >= 4);
+  if (!hasBoundaryFour && /\b(?:four|fours|boundary|4\s+runs?)\b/.test(withoutScoreAndOver)) {
+    return false;
+  }
+  if (ball.runs === 0 && /\b(?:single|double|triple|scores?\s+[1-6]|for\s+[1-6])\b/.test(withoutScoreAndOver)) {
+    return false;
+  }
+  return true;
+}
+
+function formatEventLabel(ball: Ball): string {
+  if (ball.isWicket) {
+    const how = ball.wicket === 'runOut' ? 'run out' : String(ball.wicket);
+    return `WICKET (${ball.dismissed} out, ${how})`;
+  }
+  if (ball.extraType === 'wide') return `WIDE (+${ball.runs} extra${ball.runs === 1 ? '' : 's'}, no wicket)`;
+  if (ball.extraType === 'noBall') return `NO-BALL (+${ball.runs} run${ball.runs === 1 ? '' : 's'}, free hit next, no wicket)`;
+  if (ball.extraType === 'bye') return `${ball.runs} BYE${ball.runs === 1 ? '' : 'S'} (not off bat, no wicket)`;
+  if (ball.extraType === 'legBye') return `${ball.runs} LEG BYE${ball.runs === 1 ? '' : 'S'} (not off bat, no wicket)`;
+  if (ball.batterRuns === 6) return 'SIX (6 runs off the bat, no wicket)';
+  if (ball.batterRuns === 4) return 'FOUR (4 runs off the bat, no wicket)';
+  if (ball.runs === 0) return 'DOT BALL (0 runs, no wicket)';
+  return `${ball.runs} run${ball.runs === 1 ? '' : 's'} (no wicket)`;
+}
+
+function compactBallFact(ball: Ball): string {
+  const ov = `${ball.over - 1}.${ball.isLegal ? ball.ball : Math.max(0, ball.ball - 1)}`;
+  return `seq=${ball.seq} | Over ${ov} | Bowler: ${ball.bowler} | Batter: ${ball.batter} | Event: ${formatEventLabel(ball)} | Score: ${ball.team} ${ball.score.runs}/${ball.score.wickets}`;
+}
+
+export class CommentaryService {
+  private readonly gateway: AiGateway;
+  private readonly repo: AiArtifactRepository;
+  private readonly bus: EventBus;
+  private readonly matchId: string;
+  private readonly batchSize: number;
+  private idleBuffer: Ball[] = [];
+
+  constructor(options: {
+    gateway: AiGateway;
+    repo: AiArtifactRepository;
+    bus: EventBus;
+    matchId?: string;
+    batchSize?: number;
+  }) {
+    this.gateway = options.gateway;
+    this.repo = options.repo;
+    this.bus = options.bus;
+    this.matchId = options.matchId ?? 'demo';
+    this.batchSize = options.batchSize ?? 8;
+  }
+
+  /**
+   * Generates commentary once per delivery.
+   * - When viewers are active: low-latency single-ball generation.
+   * - When idle (0 viewers): micro-batches deliveries to amortize prompt overhead under free quotas.
+   */
+  async handleBall(ball: Ball, activeViewers: number): Promise<CommentaryRecord[]> {
+    if (activeViewers > 0) {
+      const rec = await this.generateSingle(ball);
+      return [rec];
+    }
+
+    this.idleBuffer.push(ball);
+    if (this.idleBuffer.length >= this.batchSize) {
+      return this.flushIdleBatch();
+    }
+    return [];
+  }
+
+  async flushIdleBatch(): Promise<CommentaryRecord[]> {
+    if (this.idleBuffer.length === 0) return [];
+    const batch = this.idleBuffer.splice(0, this.batchSize);
+    if (batch.length === 1 || !this.gateway.hasProviders) {
+      const out: CommentaryRecord[] = [];
+      for (const ball of batch) out.push(await this.generateSingle(ball));
+      return out;
+    }
+
+    try {
+      const res = await this.gateway.generate({
+        task: 'commentary_batch',
+        system:
+          'Write one crisp, strictly factual T20 commentary line per delivery (max 20 words each). Always include BOTH the Bowler and Batter names. Copy the exact Event and Score—NEVER invent wickets, sixes, fours, shot directions, or other players. Reply ONLY with a JSON object mapping seq string to line.',
+        prompt: batch.map(compactBallFact).join('\n'),
+        maxTokens: batch.length * 36,
+        temperature: 0.15,
+        jsonMode: true,
+      });
+      const parsed = JSON.parse(res.text) as Record<string, string>;
+      const results: CommentaryRecord[] = [];
+      for (const ball of batch) {
+        const line = String(parsed[String(ball.seq)] ?? '').trim();
+        const valid = validateCommentaryFacts(line, ball);
+        if (!valid) {
+          console.warn(`[commentary] batch fact-check rejected seq=${ball.seq}; using fallback`);
+        }
+        const rec = await this.persistAndPublish(
+          ball,
+          valid ? line : formatDeterministicCommentary(ball),
+          valid ? 'ai' : 'fallback',
+          valid ? res.provider : 'deterministic',
+          valid ? res.model : 'template-v1',
+          Math.round(res.latencyMs / batch.length),
+        );
+        results.push(rec);
+      }
+      return results;
+    } catch (err) {
+      console.warn(
+        `[commentary] batch AI error (size=${batch.length}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+      const out: CommentaryRecord[] = [];
+      for (const ball of batch) {
+        out.push(
+          await this.persistAndPublish(
+            ball,
+            formatDeterministicCommentary(ball),
+            'fallback',
+            'deterministic',
+            'template-v1',
+            null,
+          ),
+        );
+      }
+      return out;
+    }
+  }
+
+  async generateSingle(ball: Ball): Promise<CommentaryRecord> {
+    if (!this.gateway.hasProviders) {
+      return this.persistAndPublish(
+        ball,
+        formatDeterministicCommentary(ball),
+        'fallback',
+        'deterministic',
+        'template-v1',
+        null,
+      );
+    }
+
+    try {
+      const res = await this.gateway.generate({
+        task: 'commentary',
+        system:
+          'Write ONE punchy, strictly factual T20 commentary sentence (max 20 words). Always include BOTH the Bowler and Batter names. Copy the exact Event and Score—NEVER invent wickets, sixes, fours, shot directions, or other players.',
+        prompt: compactBallFact(ball),
+        maxTokens: 45,
+        temperature: 0.15,
+      });
+      const valid = validateCommentaryFacts(res.text, ball);
+      if (!valid) {
+        console.warn(`[commentary] single fact-check rejected seq=${ball.seq}; using fallback`);
+      }
+      return this.persistAndPublish(
+        ball,
+        valid ? res.text : formatDeterministicCommentary(ball),
+        valid ? 'ai' : 'fallback',
+        valid ? res.provider : 'deterministic',
+        valid ? res.model : 'template-v1',
+        res.latencyMs,
+      );
+    } catch (err) {
+      console.warn(
+        `[commentary] single AI error seq=${ball.seq}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return this.persistAndPublish(
+        ball,
+        formatDeterministicCommentary(ball),
+        'fallback',
+        'deterministic',
+        'template-v1',
+        null,
+      );
+    }
+  }
+
+  private async persistAndPublish(
+    ball: Ball,
+    text: string,
+    source: 'ai' | 'fallback',
+    provider: string,
+    model: string,
+    latencyMs: number | null,
+  ): Promise<CommentaryRecord> {
+    const rec = await this.repo.saveCommentary({
+      seq: ball.seq,
+      matchId: this.matchId,
+      gameId: ball.gameId,
+      text,
+      provider,
+      model,
+      source,
+      latencyMs,
+    });
+    void this.bus
+      .publish({
+        matchId: this.matchId,
+        eventType: 'commentary',
+        seq: rec.seq,
+        payload: JSON.stringify({
+          type: 'commentary',
+          matchId: this.matchId,
+          seq: rec.seq,
+          gameId: rec.gameId,
+          text: rec.text,
+          source: rec.source,
+          provider: rec.provider,
+        }),
+      })
+      .catch(() => {});
+    return rec;
+  }
+}

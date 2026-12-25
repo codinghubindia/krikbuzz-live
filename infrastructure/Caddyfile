@@ -1,0 +1,39 @@
+{$SITE_ADDRESS::80} {
+	encode gzip zstd
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Reverse proxy REST API & WebSocket traffic across both stateless API replicas
+	handle /api/* {
+		reverse_proxy api-1:3000 api-2:3000 {
+			lb_policy round_robin
+			health_uri /api/health
+			health_interval 10s
+			health_timeout 3s
+		}
+	}
+
+	handle /ws* {
+		reverse_proxy api-1:3000 api-2:3000 {
+			lb_policy least_conn
+			health_uri /api/health
+			health_interval 10s
+			health_timeout 3s
+		}
+	}
+
+	# Service worker and manifest must revalidate promptly on updates
+	@pwa path /sw.js /manifest.webmanifest
+	header @pwa Cache-Control "no-cache"
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

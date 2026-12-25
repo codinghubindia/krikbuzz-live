@@ -1,0 +1,20 @@
+# Production override for Azure for Students Linux VM (1 GiB RAM safe tuning; add 2 GiB swap on host)
+services:
+  api-1:
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=96
+  api-2:
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=96
+  simulator:
+    environment:
+      NODE_ENV: production
+      SIMULATION_MODE: continuous
+      BALL_INTERVAL_MS: 2700
+      NODE_OPTIONS: --max-old-space-size=96
+  ai-worker:
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=96

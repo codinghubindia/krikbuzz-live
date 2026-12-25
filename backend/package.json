@@ -1,0 +1,44 @@
+{
+  "name": "krikbuzz-simulator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "start:api": "node src/entry/api.ts",
+    "start:simulator": "node src/entry/simulator.ts",
+    "start:worker": "node src/entry/worker.ts",
+    "dev": "node --watch src/main.ts",
+    "test": "node --test test/*.test.ts",
+    "check": "tsc --noEmit",
+    "demo": "node scripts/play.ts",
+    "probe": "node scripts/probe.ts",
+    "probe:live": "node scripts/probe-live.ts",
+    "load:mixed": "node scripts/load-mixed.ts",
+    "migrate": "node src/db/migrate.ts",
+    "migrate:sqlite-to-pg": "node scripts/migrate-sqlite-to-pg.ts"
+  },
+  "dependencies": {
+    "argon2": "^0.45.3",
+    "bullmq": "^6.9.0",
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
+    "ioredis": "^6.2.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "web-push": "^4.0.0",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "@types/web-push": "^3.6.4",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  }
+}
