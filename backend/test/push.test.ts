@@ -116,6 +116,7 @@ test('Push routes enforce auth, persist subscription, and allow unsubscribe', as
     body: JSON.stringify({
       matchId: 'demo',
       endpoint: 'https://push.example/sub1',
+      expirationTime: null,
       keys: { p256dh: 'valid-p256dh-key', auth: 'valid-auth' },
     }),
   });

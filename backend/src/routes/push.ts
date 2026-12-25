@@ -7,6 +7,7 @@ const subscribeSchema = z
   .object({
     matchId: z.string().min(1).max(32).default('demo'),
     endpoint: z.string().url().max(2048),
+    expirationTime: z.number().nullable().optional(),
     keys: z.object({
       p256dh: z.string().min(10).max(512),
       auth: z.string().min(6).max(512),

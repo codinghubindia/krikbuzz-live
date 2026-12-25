@@ -175,11 +175,21 @@ export function PushSettingsCard() {
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
       });
-      await fetch('/api/push/subscribe', {
+      const json = sub.toJSON();
+      const subRes = await fetch('/api/push/subscribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ matchId: 'demo', ...sub.toJSON() }),
+        body: JSON.stringify({
+          matchId: 'demo',
+          endpoint: json.endpoint,
+          keys: json.keys,
+        }),
       });
+      if (!subRes.ok) {
+        const errBody = (await subRes.json().catch(() => null)) as { error?: string } | null;
+        setMsg(errBody?.error ?? `Could not save push subscription (HTTP ${subRes.status}).`);
+        return;
+      }
       setStatus('on');
       setMsg('Wicket alerts enabled.');
     } catch {
