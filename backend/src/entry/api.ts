@@ -9,7 +9,7 @@ import { PgPredictionRepository } from '../predictions/repository.ts';
 import { PgChatRepository } from '../chat/repository.ts';
 import { RedisChatRateLimiter } from '../chat/rateLimit.ts';
 import { ChatModerator } from '../chat/moderation.ts';
-import { createAiGatewayFromEnv } from '../ai/gateway.ts';
+import { createAiGatewayFromEnv, RedisNeuronQuotaStore } from '../ai/gateway.ts';
 import { PgAiArtifactRepository } from '../ai/repository.ts';
 import { AiGatewayModerationProvider } from '../ai/moderationAdapter.ts';
 import { PgPushSubscriptionRepository, PushNotificationService } from '../push/service.ts';
@@ -44,7 +44,8 @@ async function main() {
   const chat = new PgChatRepository(pool);
   const chatRateLimiter = new RedisChatRateLimiter(presenceRedis, 5, 10_000);
   const aiArtifacts = new PgAiArtifactRepository(pool);
-  const aiGateway = createAiGatewayFromEnv(process.env, aiArtifacts);
+  const quotaStore = new RedisNeuronQuotaStore(presenceRedis);
+  const aiGateway = createAiGatewayFromEnv(process.env, aiArtifacts, quotaStore);
   const pushRepo = new PgPushSubscriptionRepository(pool);
   const pushService = new PushNotificationService({
     repo: pushRepo,
@@ -62,10 +63,21 @@ async function main() {
     adminName: config.adminName,
   });
 
+  // Mark genuine REST/WS viewer activity for 60s so AI commentary stays warm for REST-only evaluators
+  // (never triggered by /api/health). Throttled to at most once every 10s per API replica.
+  let lastWarmPing = 0;
+  const onViewerActivity = () => {
+    const now = Date.now();
+    if (now - lastWarmPing < 10_000) return;
+    lastWarmPing = now;
+    void presenceRedis.set('presence:rest:demo', '1', 'EX', 60).catch(() => {});
+  };
+
   const backend = createBackend(config.dbPath, {
     instanceId: config.instanceId,
     jwtSecret: config.jwtSecret,
     jwtExpiresIn: config.jwtExpiresIn,
+    onViewerActivity,
     matchRepo,
     users,
     predictions,

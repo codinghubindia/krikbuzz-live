@@ -4,6 +4,7 @@ import { Queue } from 'bullmq';
 import { loadConfig } from '../config/env.ts';
 import { runMigrations } from '../db/migrate.ts';
 import { seedReferenceData } from '../db/seed.ts';
+import { pruneExpiredData } from '../db/retention.ts';
 import { PgMatchRepository } from '../db/repositories.ts';
 import { PgPredictionRepository } from '../predictions/repository.ts';
 import { RedisEventBus } from '../redis/bus.ts';
@@ -140,16 +141,36 @@ async function main() {
   }, 2000);
   presencePoll.unref();
 
-  // Prune published event_outbox rows older than 24h hourly to keep PG storage lean (~0.5–0.8 GB/mo saved).
-  const outboxPruneInterval = setInterval(async () => {
+  // Hourly FK-safe rolling retention (3-day games/deliveries, 24h published outbox, 7d AI usage, 30d chat).
+  // Never deletes the active game, users, leaderboard_entries, or push_subscriptions; never resets seq.
+  const retentionDays = Math.max(1, Number(process.env.RETENTION_DAYS ?? 3) || 3);
+  const retentionInterval = setInterval(async () => {
     try {
-      const deleted = await outbox.prunePublished(24);
-      if (deleted > 0) console.log(`[outbox] pruned ${deleted} published rows older than 24h`);
+      const currentGameId = matchRepo.state.gameId;
+      if (!Number.isInteger(currentGameId) || currentGameId < 1) return;
+      const res = await pruneExpiredData(pool, {
+        matchId: 'demo',
+        currentGameId,
+        retentionDays,
+        outboxHours: 24,
+        usageDays: 7,
+        chatDays: 30,
+      });
+      if (
+        res.gamesDeleted > 0 ||
+        res.outboxDeleted > 0 ||
+        res.usageDeleted > 0 ||
+        res.chatDeleted > 0
+      ) {
+        console.log(
+          `[retention] pruned games=${res.gamesDeleted} deliveries=${res.deliveriesDeleted} outbox=${res.outboxDeleted} usage=${res.usageDeleted} chat=${res.chatDeleted} (keep=${retentionDays}d)`,
+        );
+      }
     } catch (err) {
-      console.warn('[outbox] prune failed:', err instanceof Error ? err.message : String(err));
+      console.warn('[retention] prune failed:', err instanceof Error ? err.message : String(err));
     }
   }, 60 * 60 * 1000);
-  outboxPruneInterval.unref();
+  retentionInterval.unref();
 
   // Wait until leadership is acquired (allows standby simulator containers!).
   while (!stopped) {
@@ -169,7 +190,7 @@ async function main() {
   async function stop() {
     stopped = true;
     clearInterval(presencePoll);
-    clearInterval(outboxPruneInterval);
+    clearInterval(retentionInterval);
     runner.stop();
     await Promise.allSettled([commentaryQueue.close(), summaryQueue.close()]);
     await bullRedis.quit();

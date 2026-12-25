@@ -104,6 +104,52 @@ export class CircuitBreaker {
   }
 }
 
+// ---------- Shared Daily Quota Store (Redis-backed across API & Worker) ----------
+
+export interface QuotaStore {
+  getUsed(dayUtc: string): Promise<number>;
+  add(dayUtc: string, neurons: number): Promise<number>;
+}
+
+interface MinimalQuotaRedis {
+  get(key: string): Promise<string | null>;
+  incrbyfloat(key: string, increment: number): Promise<string>;
+  expire(key: string, seconds: number): Promise<number>;
+}
+
+/**
+ * Shared Redis-backed fractional neuron counter so api-1, api-2, and ai-worker
+ * enforce a single exact daily UTC budget (e.g. 9,500 neurons) surviving restarts.
+ */
+export class RedisNeuronQuotaStore implements QuotaStore {
+  private readonly redis: MinimalQuotaRedis;
+  private readonly keyPrefix: string;
+
+  constructor(redis: MinimalQuotaRedis, keyPrefix = 'ai:neurons') {
+    this.redis = redis;
+    this.keyPrefix = keyPrefix;
+  }
+
+  private key(dayUtc: string) {
+    return `${this.keyPrefix}:${dayUtc}`;
+  }
+
+  async getUsed(dayUtc: string): Promise<number> {
+    const raw = await this.redis.get(this.key(dayUtc));
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  async add(dayUtc: string, neurons: number): Promise<number> {
+    if (!Number.isFinite(neurons) || neurons <= 0) return this.getUsed(dayUtc);
+    const k = this.key(dayUtc);
+    const nextRaw = await this.redis.incrbyfloat(k, Number(neurons.toFixed(4)));
+    await this.redis.expire(k, 172_800); // 48h TTL keeps yesterday's key safe around UTC rollover
+    const n = Number(nextRaw);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+}
+
 // ---------- Daily Quota Tracker ----------
 
 export class DailyQuotaTracker {
@@ -121,6 +167,22 @@ export class DailyQuotaTracker {
     this.dailyNeuronBudget = dailyNeuronBudget;
     this.nowFn = nowFn;
     this.rollIfNewDay();
+  }
+
+  get currentDayUtc(): string {
+    this.rollIfNewDay();
+    return this.dayKey;
+  }
+
+  get budget(): number {
+    return this.dailyNeuronBudget;
+  }
+
+  syncUsed(usedNeurons: number) {
+    this.rollIfNewDay();
+    if (Number.isFinite(usedNeurons) && usedNeurons >= 0) {
+      this.neurons = usedNeurons;
+    }
   }
 
   private rollIfNewDay() {
@@ -368,6 +430,7 @@ export interface AiGatewayOptions {
   circuitFailureThreshold?: number;
   circuitCooldownMs?: number;
   usageSink?: AiUsageSink;
+  quotaStore?: QuotaStore;
   nowFn?: () => number;
 }
 
@@ -377,12 +440,14 @@ export class AiGateway {
   private readonly quota: DailyQuotaTracker;
   private readonly maxRetries: number;
   private readonly usageSink?: AiUsageSink;
+  private readonly quotaStore?: QuotaStore;
 
   constructor(options: AiGatewayOptions) {
     this.providers = options.providers;
     this.quota = new DailyQuotaTracker(options.dailyNeuronBudget ?? 9500, options.nowFn);
     this.maxRetries = options.maxRetriesPerProvider ?? 1;
     this.usageSink = options.usageSink;
+    this.quotaStore = options.quotaStore;
     for (const p of this.providers) {
       this.breakers.set(
         p.name,
@@ -433,18 +498,28 @@ export class AiGateway {
         continue;
       }
 
-      if (provider.name === 'cloudflare' && !this.quota.hasBudget(1)) {
-        await this.usageSink?.record({
-          task: req.task,
-          provider: provider.name,
-          model: provider.model,
-          promptTokens: 0,
-          completionTokens: 0,
-          estimatedNeurons: 0,
-          latencyMs: 0,
-          status: 'quota_skip',
-        });
-        continue;
+      if (provider.name === 'cloudflare') {
+        const dayUtc = this.quota.currentDayUtc;
+        if (this.quotaStore) {
+          try {
+            this.quota.syncUsed(await this.quotaStore.getUsed(dayUtc));
+          } catch {
+            // Fall back to local in-memory counter on transient Redis hiccup.
+          }
+        }
+        if (!this.quota.hasBudget(1)) {
+          await this.usageSink?.record({
+            task: req.task,
+            provider: provider.name,
+            model: provider.model,
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedNeurons: 0,
+            latencyMs: 0,
+            status: 'quota_skip',
+          });
+          continue;
+        }
       }
 
       for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -453,6 +528,14 @@ export class AiGateway {
           const res = await provider.generate(req);
           breaker.recordSuccess();
           this.quota.recordOk(res.promptTokens, res.completionTokens, res.estimatedNeurons, res.latencyMs);
+          if (provider.name === 'cloudflare' && this.quotaStore && res.estimatedNeurons > 0) {
+            try {
+              const totalUsed = await this.quotaStore.add(this.quota.currentDayUtc, res.estimatedNeurons);
+              this.quota.syncUsed(totalUsed);
+            } catch {
+              // Local counter already updated.
+            }
+          }
           await this.usageSink?.record({
             task: req.task,
             provider: res.provider,
@@ -496,6 +579,7 @@ export class AiGateway {
 export function createAiGatewayFromEnv(
   env: Record<string, string | undefined> = process.env,
   usageSink?: AiUsageSink,
+  quotaStore?: QuotaStore,
 ): AiGateway {
   const providers: AiProvider[] = [];
   if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
@@ -518,5 +602,6 @@ export function createAiGatewayFromEnv(
     providers,
     dailyNeuronBudget: Number.isInteger(budget) && budget > 0 ? budget : 9500,
     usageSink,
+    quotaStore,
   });
 }

@@ -10,19 +10,19 @@ A **modular monolith** split into independently runnable processes communicating
 
 ```mermaid
 flowchart TB
-    Client["React 19 PWA Client\n(Mobile-first, IndexedDB offline cache)"]
-    Caddy["Caddy 2 Reverse Proxy\n(TLS + Static SPA + /api round_robin + /ws least_conn)"]
+    Client["React 19 PWA Client<br/>(Mobile-first, IndexedDB cache)"]
+    Caddy["Caddy 2 Reverse Proxy<br/>(TLS + SPA + /api + /ws health checks)"]
 
-    subgraph Compute["Stateless & Coordinated Processes (Node.js 24 LTS)"]
-        API1["api-1\n(Express 5 + ws Gateway)"]
-        API2["api-2\n(Express 5 + ws Gateway)"]
-        Sim["simulator\n(Single Leader via PG advisory lock)"]
-        Worker["ai-worker\n(BullMQ: ai-commentary, ai-summary)"]
+    subgraph Compute["Stateless & Coordinated Node.js 24 Processes"]
+        API1["api-1<br/>(Express 5 + ws Gateway)"]
+        API2["api-2<br/>(Express 5 + ws Gateway)"]
+        Sim["simulator<br/>(Single Leader + Hourly Retention)"]
+        Worker["ai-worker<br/>(BullMQ: commentary, summary)"]
     end
 
-    PG[("PostgreSQL 17\n(Source of Truth · 22 tables)")]
-    Redis[("Redis 7\n(Pub/Sub · Lua Rate Limit · Presence · BullMQ)")]
-    AI["Free-Tier AI Providers\n(Cloudflare Workers AI → Groq → Gemini)"]
+    PG[("PostgreSQL 17<br/>Source of Truth · 3-day rolling TTL")]
+    Redis[("Redis 7<br/>Pub/Sub · Lua Limit · Presence · BullMQ")]
+    AI["Free-Tier AI Providers<br/>(Cloudflare Workers AI -> Groq -> Gemini)"]
 
     Client -->|"HTTPS / WSS"| Caddy
     Caddy --> API1
@@ -30,12 +30,15 @@ flowchart TB
     Sim -->|"TX commit + outbox"| PG
     Sim -->|"Publish events"| Redis
     Sim -->|"Enqueue jobs"| Redis
-    API1 & API2 --> PG
-    API1 & API2 <--> Redis
+    API1 --> PG
+    API2 --> PG
+    API1 <--> Redis
+    API2 <--> Redis
     Worker <--> Redis
     Worker --> PG
-    Worker -->|"Async, non-blocking"| AI
-    API1 & API2 -->|"Chat moderation (fail-closed)"| AI
+    Worker -->|"Active viewers only"| AI
+    API1 -->|"Chat moderation (fail-closed)"| AI
+    API2 -->|"Chat moderation (fail-closed)"| AI
 ```
 
 ---
@@ -44,40 +47,73 @@ flowchart TB
 
 22 normalized tables in [`backend/src/db/migrations/0001_initial.sql`](backend/src/db/migrations/0001_initial.sql):
 
-- **Cricket domain:** `matches`, `games`, `innings`, `deliveries` (global monotonic `seq` BIGSERIAL/INT), `overs`, `batter_innings`, `bowler_innings`, `partnerships`, `fall_of_wickets`, `player_profiles`.
+- **Cricket domain:** `matches`, `teams`, `players`, `games`, `innings`, `deliveries` (global monotonic `seq`), `overs`, `batting_stats`, `bowling_stats`, `partnerships`, `fall_of_wickets`.
   - Overs are **never stored as decimals** — integer `legal_balls` is persisted and display overs (`X.Y`) are derived.
-- **Reliability & coordination:** `event_outbox` (transactional post-commit relay, pruned hourly > 24h after publish), `simulator_leases` (advisory lock + fencing epoch).
+- **Reliability & coordination:** `match_checkpoints`, `event_outbox` (transactional post-commit relay), `simulator_leases` (advisory lock + fencing epoch).
 - **Auth & users:** `users` (Argon2id hashes, `fan` / `admin` role, unique lower-case email).
 - **Engagement:** `predictions` (`UNIQUE (user_id, game_id, innings, over_number)`), `prediction_results`, `leaderboard_entries`, `chat_messages` (`UNIQUE (user_id, client_msg_id)`).
 - **AI & Push:** `ai_commentary` (per `seq`, tagged `source: 'ai' | 'fallback'`), `ai_summaries` (strict 3-highlight JSON), `ai_usage_records` (tokens, latency, status, neurons), `push_subscriptions`.
 
 ---
 
-## 3. Reliability & Consistency Guarantees
+## 3. Data Lifecycle & Zero-Budget AI Flow
+
+```mermaid
+flowchart LR
+    Tick["Simulator tick<br/>(every 2.7s)"] --> DB[("PG 17 Commit<br/>(delivery + outbox)")]
+    DB --> Pub["Redis Pub/Sub"]
+    Pub --> WS["Connected Fans<br/>(&lt; 40 ms local)"]
+    Tick --> Q["BullMQ Queue<br/>(ai-commentary)"]
+    Q --> Check{"Active WS viewer<br/>or 60s REST warm?"}
+    Check -->|Yes| LLM["Cloudflare Workers AI<br/>(validator + retry)"]
+    Check -->|No| FB["Deterministic Fallback<br/>(0 neurons burned)"]
+    LLM --> Save["ai_commentary<br/>+ WS broadcast"]
+    FB --> Save
+```
+
+### Rolling Retention Policy (Hourly, FK-Safe)
+
+Implemented in [`backend/src/db/retention.ts`](backend/src/db/retention.ts), executed hourly by `simulator` without resetting `seq` or touching the active game:
+
+| Table Group | Retention | Notes |
+| --- | :---: | --- |
+| `event_outbox` (published) | **24 hours** | Keeps disk lean after relay completes |
+| Completed `games`, `deliveries`, `ai_commentary`, `overs`, `innings`, `batting_stats`, `bowling_stats`, `partnerships`, `fall_of_wickets`, `ai_summaries`, `predictions`, `prediction_results` | **3 days** (`RETENTION_DAYS=3`) | ~96,000 deliveries (~384 games); active game never deleted |
+| `ai_usage_records` | **7 days** | Preserves weekly token/neuron observability |
+| `chat_messages` | **30 days** | Preserves fan chat history |
+| `users`, `leaderboard_entries`, `push_subscriptions`, `matches`, `match_checkpoints` | **Permanent** | Ranks, streaks, accounts, and alerts survive roll-offs |
+
+*Keeps PostgreSQL steady at **~150–250 MB** indefinitely instead of ~2–3 GB/month.*
+
+---
+
+## 4. Reliability & Consistency Guarantees
 
 | Concern | Mechanism |
 | --- | --- |
 | **Single authoritative simulator** | PostgreSQL `pg_try_advisory_lock` + fenced `epoch` lease; standby containers wait cleanly |
-| **Zero lost deliveries on crash** | Transactional `event_outbox` written inside the delivery DB commit, drained on startup/tick by `OutboxRelay` |
-| **Gapless WebSocket reconnect** | 3-state `WsGateway` (`REPLAYING → CATCHING_UP → LIVE`) + `?since=<seq>` ascending PG replay + dedup buffer |
+| **Zero lost deliveries on crash** | Transactional `event_outbox` written inside the delivery DB commit, drained by `OutboxRelay` |
+| **Gapless WebSocket reconnect** | 3-state `WsGateway` (`REPLAYING -> CATCHING_UP -> LIVE`) + `?since=<seq>` ascending PG replay + dedup buffer |
 | **Redis Pub/Sub outage recovery** | `1.5s` PostgreSQL polling watchdog fills skipped events automatically |
-| **Atomic prediction locking** | `FOR UPDATE` row lock + unique constraint; delivery 1 (including wide/no-ball) immediately locks the over |
-| **Distributed chat rate limit** | Atomic Redis sorted-set Lua script (`5 msgs / rolling 10s` → HTTP `429`) |
-| **Safe AI isolation** | BullMQ `ai-worker` keeps inference latency completely off the simulator & live WS path; commentary generated **once per ball**, never per viewer |
+| **Retention-safe cursor replay** | `GET /api/matches/:id/balls?since=<seq>` advances `pos` by actual returned `seq`, never row count |
+| **Atomic prediction locking** | `FOR UPDATE` row lock + unique constraint; delivery 1 (including wide/no-ball) locks the over |
+| **Distributed chat rate limit** | Atomic Redis sorted-set Lua script (`5 msgs / rolling 10s` -> HTTP `429`) |
+| **Zero-budget AI isolation** | `AI_IDLE_MODE=skip` skips LLM calls with 0 viewers (keeping 60s REST warm window); BullMQ isolates latency from live score delivery |
 
 ---
 
-## 4. Key Architectural Trade-Offs
+## 5. Key Architectural Trade-Offs
 
-1. **PostgreSQL as source of truth over Redis Streams / Kafka:** Fewer moving parts inside a 1 GiB free-tier student VM (all 7 containers run in **~339 MiB RAM**) while still guaranteeing strong ACID ordering and durable replay.
-2. **Deterministic `Ask the Match` over LLM-generated SQL:** 17 allowlisted parameterized intents prevent SQL injection and numerical hallucination (55/55 eval tests pass).
-3. **Fail-closed chat moderation (`503`) over silent bypass:** Never broadcasts unmoderated messages when an external AI provider is unreachable.
-4. **Native `ws` over Socket.IO:** Mandatory contract compatibility with standard WebSocket evaluators and minimal payload/CPU overhead (`250/250` live clients in **`37 ms` max** locally).
-5. **Known trade-offs:** Auth/Ask rate limiters are currently in-memory per API instance (effective ceiling doubles across 2 replicas); `POST /api/matches/:id/simulate` is admin-only and relies on DB transactions rather than forwarding to the simulator process; `live` latency figures are measured locally over loopback until re-probed against the deployed HTTPS domain.
+1. **PostgreSQL as source of truth over Redis Streams / Kafka:** Fewer moving parts inside a 1 GiB free-tier student VM (all 7 containers run in **~339 MiB RAM**) while guaranteeing strong ACID ordering and durable replay.
+2. **3-tier `Ask the Match` funnel over LLM-generated SQL:** Tier 1 runs 17 allowlisted parameterized intents (`0` neurons, `<2 ms`, safety/future blocks first); Tier 2 applies zero-cost slang & Optimal String Alignment fuzzy typo correction (e.g. `"wat is totl scroe"`, `"kholi stats"`); Tier 3 calls a compact grounded LLM (`~0.4` neurons, 15s cache, max 22 words, `source: 'ai'`, `verified: false`) only for casual/open-ended questions.
+3. **Idle AI commentary skip (`AI_IDLE_MODE=skip`) + shared Redis 9,500-neuron cap:** Simulator stays 100% continuous forever while skipping LLM calls for an empty room (honestly tagged `source: 'fallback'`). `api-1`, `api-2`, and `ai-worker` share a single Redis fractional UTC counter (`ai:neurons:YYYY-MM-DD`, `INCRBYFLOAT`) capped at `AI_DAILY_NEURON_BUDGET=9500`.
+4. **Fail-closed chat moderation (`503`) over silent bypass:** Never broadcasts unmoderated messages when an external AI provider is unreachable.
+5. **Native `ws` over Socket.IO:** Mandatory contract compatibility with standard WebSocket evaluators and minimal overhead (`250/250` live clients in **`37 ms` max** locally).
+6. **Known trade-offs:** A fan disconnected longer than `RETENTION_DAYS` (3 days) replays from the oldest retained `seq`; Auth/Ask rate limiters are in-memory per API replica (`trust proxy = 1` enabled behind Caddy); `POST /api/matches/:id/simulate` executes directly via PostgreSQL transaction.
 
 ---
 
-## 5. Measured Live Docker Performance (`http://127.0.0.1`)
+## 6. Measured Live Docker Performance (`http://127.0.0.1`)
 
 | Test | Clients | Delivered | Dup / Gap | Avg | P95 | Max |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |

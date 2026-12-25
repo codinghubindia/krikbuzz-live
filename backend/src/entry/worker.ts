@@ -5,7 +5,7 @@ import { loadConfig } from '../config/env.ts';
 import { runMigrations } from '../db/migrate.ts';
 import { RedisEventBus } from '../redis/bus.ts';
 import { RedisPresenceTracker } from '../redis/presence.ts';
-import { createAiGatewayFromEnv } from '../ai/gateway.ts';
+import { createAiGatewayFromEnv, RedisNeuronQuotaStore } from '../ai/gateway.ts';
 import { PgAiArtifactRepository } from '../ai/repository.ts';
 import { CommentaryService } from '../ai/commentary.ts';
 import { InningsSummaryService } from '../ai/summary.ts';
@@ -32,8 +32,16 @@ async function main() {
   const presence = new RedisPresenceTracker(presenceRedis);
 
   const artifacts = new PgAiArtifactRepository(pool);
-  const gateway = createAiGatewayFromEnv(process.env, artifacts);
-  const commentaryService = new CommentaryService({ gateway, repo: artifacts, bus, matchId: 'demo' });
+  const quotaStore = new RedisNeuronQuotaStore(presenceRedis);
+  const gateway = createAiGatewayFromEnv(process.env, artifacts, quotaStore);
+  const idleMode = process.env.AI_IDLE_MODE === 'batch' ? 'batch' : 'skip';
+  const commentaryService = new CommentaryService({
+    gateway,
+    repo: artifacts,
+    bus,
+    matchId: 'demo',
+    idleMode,
+  });
   const summaryService = new InningsSummaryService(gateway, artifacts);
 
   const bullConnection = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -41,12 +49,16 @@ async function main() {
   const commentaryWorker = new Worker<{ ball: Ball }>(
     'ai-commentary',
     async (job) => {
-      const activeViewers = await presence.getActiveCount('demo').catch(() => 0);
-      const recs = await commentaryService.handleBall(job.data.ball, activeViewers);
+      const [wsViewers, restWarm] = await Promise.all([
+        presence.getActiveCount('demo').catch(() => 0),
+        presenceRedis.exists('presence:rest:demo').catch(() => 0),
+      ]);
+      const effectiveViewers = wsViewers > 0 ? wsViewers : restWarm > 0 ? 1 : 0;
+      const recs = await commentaryService.handleBall(job.data.ball, effectiveViewers);
       if (recs.length > 0) {
         const last = recs[recs.length - 1];
         console.log(
-          `[ai-worker] commentary count=${recs.length} seq=${last.seq} source=${last.source} provider=${last.provider} viewers=${activeViewers} latency=${last.latencyMs ?? 0}ms`,
+          `[ai-worker] commentary count=${recs.length} seq=${last.seq} source=${last.source} provider=${last.provider} ws=${wsViewers} restWarm=${restWarm} latency=${last.latencyMs ?? 0}ms`,
         );
       }
     },

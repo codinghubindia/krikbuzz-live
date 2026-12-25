@@ -219,6 +219,7 @@ export function createBackend(file: string, options: BackendOptions = {}) {
       jwtSecret,
       getMatchState: () => repo.getFreshState('demo'),
       artifacts: aiArtifacts,
+      aiGateway,
     }),
   );
 
@@ -277,15 +278,25 @@ export function createBackend(file: string, options: BackendOptions = {}) {
     }
     const through = await repo.getLatestSeq('demo');
     res.type('json').write('{"balls":[');
+    let wroteAny = false;
     for (let pos = since; pos < through && !res.destroyed;) {
       const rows = await repo.after('demo', pos, through);
       if (!rows.length) {
-        console.error('Gap in delivery history at seq', pos);
-        res.destroy(Error('Gap in history'));
-        return;
+        break;
       }
-      const flushed = res.write((pos === since ? '' : ',') + rows.join(','));
-      pos += rows.length;
+      const flushed = res.write((wroteAny ? ',' : '') + rows.join(','));
+      wroteAny = true;
+      // Advance cursor to the actual last returned seq so rolling retention gaps never cause duplicates.
+      let nextPos = pos + rows.length;
+      try {
+        const lastObj = JSON.parse(rows[rows.length - 1]) as { seq?: number };
+        if (typeof lastObj.seq === 'number' && lastObj.seq > pos) {
+          nextPos = lastObj.seq;
+        }
+      } catch {
+        // Fall back to count increment on unexpected payload shape.
+      }
+      pos = nextPos;
       if (!flushed && !res.destroyed)
         await new Promise<void>((resolve) => {
           function resume() {

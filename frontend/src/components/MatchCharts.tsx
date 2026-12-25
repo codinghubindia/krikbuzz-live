@@ -29,12 +29,12 @@ export function OverByOverChart({ card }: { card: Card }) {
   }));
 
   return (
-    <div className="h-56 w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 8, left: -24, bottom: 0 }}>
+    <div className="h-56 w-full min-w-0">
+      <ResponsiveContainer width="100%" height={224} minWidth={0}>
+        <BarChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
           <CartesianGrid strokeDasharray="2 4" stroke="rgba(255,255,255,0.28)" vertical={false} />
           <XAxis dataKey="over" tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} />
-          <YAxis tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
+          <YAxis width={36} tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
           <Tooltip
             contentStyle={{
               backgroundColor: 'rgba(10, 22, 18, 0.9)',
@@ -97,12 +97,12 @@ export function WormChart({ cards }: { cards: Card[] }) {
   });
 
   return (
-    <div className="h-56 w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 8, right: 12, left: -24, bottom: 0 }}>
+    <div className="h-56 w-full min-w-0">
+      <ResponsiveContainer width="100%" height={224} minWidth={0}>
+        <LineChart data={data} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
           <CartesianGrid strokeDasharray="2 4" stroke="rgba(255,255,255,0.28)" vertical={false} />
           <XAxis dataKey="over" tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} />
-          <YAxis tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
+          <YAxis width={42} tick={{ fill: '#ffffff', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
           <Tooltip
             contentStyle={{
               backgroundColor: 'rgba(10, 22, 18, 0.9)',

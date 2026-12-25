@@ -11,6 +11,8 @@ import {
   type Match,
 } from '../match.ts';
 
+import type { AiGateway } from './gateway.ts';
+
 export interface AskHistoryTurn {
   question: string;
   answer: string;
@@ -23,10 +25,126 @@ export interface AskResult {
   gameId: number;
   intent: string;
   verified: boolean;
-  source: 'deterministic';
+  source: 'deterministic' | 'ai';
 }
 
 const ALL_PLAYERS = [...teams.IND, ...teams.AUS];
+
+// ---------- Tier-2 Zero-Cost Typo & Fuzzy Normalizer ----------
+
+const SLANG_MAP: Record<string, string> = {
+  totl: 'total',
+  scroe: 'score',
+  scor: 'score',
+  scorr: 'score',
+  wkt: 'wickets',
+  wkts: 'wickets',
+  wickts: 'wickets',
+  wiket: 'wicket',
+  wikets: 'wickets',
+  bttr: 'batter',
+  batsman: 'batter',
+  bwl: 'bowler',
+  bwlr: 'bowler',
+  bowlr: 'bowler',
+  prtnrship: 'partnership',
+  partnrship: 'partnership',
+  ecnomy: 'economy',
+  econ: 'economy',
+  sr: 'strike rate',
+  '4s': 'fours',
+  '6s': 'sixes',
+  wat: 'what',
+  wht: 'what',
+  whos: 'who is',
+  whoz: 'who is',
+  hihest: 'highest',
+  higest: 'highest',
+  scorrer: 'scorer',
+  dismised: 'dismissed',
+  dissmissed: 'dismissed',
+  prev: 'previous',
+  expensve: 'expensive',
+  pp: 'powerplay',
+};
+
+const FUZZY_VOCAB = [
+  ...ALL_PLAYERS.map((p) => p.toLowerCase()),
+  'highest',
+  'scorer',
+  'wickets',
+  'wicket',
+  'partnership',
+  'dismissed',
+  'economy',
+  'strike',
+  'compare',
+  'expensive',
+  'powerplay',
+  'extras',
+  'score',
+  'total',
+  'batting',
+  'bowling',
+  'target',
+  'needed',
+  'required',
+  'fours',
+  'sixes',
+  'previous',
+  'situation',
+  'summary',
+  'boundaries',
+];
+
+function editDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const dp: number[][] = Array.from({ length: rows }, (_, i) =>
+    Array.from({ length: cols }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
+  );
+  for (let i = 1; i < rows; i++) {
+    for (let j = 1; j < cols; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      // Optimal String Alignment: treat adjacent transposition (e.g. "kholi" -> "kohli") as distance 1.
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+export function normalizeAskQuestion(raw: string): string {
+  const tokens = raw
+    .toLowerCase()
+    .replace(/[?!.,;:()]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return tokens
+    .map((tok) => {
+      if (SLANG_MAP[tok]) return SLANG_MAP[tok];
+      if (tok.length < 4 || /^\d+$/.test(tok) || FUZZY_VOCAB.includes(tok)) return tok;
+      let best = tok;
+      const maxDist = tok.length >= 6 ? 2 : 1;
+      let bestDist = maxDist + 1;
+      for (const word of FUZZY_VOCAB) {
+        if (Math.abs(word.length - tok.length) > maxDist) continue;
+        const d = editDistance(tok, word);
+        if (d < bestDist) {
+          bestDist = d;
+          best = word;
+          if (d === 1 && tok.length < 6) break;
+        }
+      }
+      return best;
+    })
+    .join(' ');
+}
 
 const INJECTION_RE =
   /\b(ignore (all |previous |prior )?instructions|system prompt|reveal (your|the) prompt|drop table|select \* from|union select|password|api[_ ]?key|secret|admin token|email address|other match|bypass)\b/i;
@@ -439,8 +557,18 @@ export function askTheMatch(
     };
   }
 
-  // 16. Match situation / current score
-  if (/\b(match situation|current score|what is the score|status|summary|who is batting|who is bowling)\b/.test(q)) {
+  // 16. Match situation / current score / total score / run rate / wickets / overs
+  // Let opinion/evaluative questions ("is this a good score so far?") fall through to Tier-3 AI.
+  const isOpinionQuestion =
+    /\b(good|bad|great|enough|par|safe|competitive|decent|tough|easy|strong|weak|above par|below par|winning)\s+(?:total|score|chase|position|innings|start)\b/i.test(
+      q,
+    );
+  if (
+    !isOpinionQuestion &&
+    /\b(match situation|current score|total score|total runs|live score|what(?:'s|s| is)(?: the)?(?: total| current| live)? score|score\b|how many runs\b|how many wickets\b|wickets? fallen|current run rate|\bcrr\b|\bovers? bowled\b|status|summary|who is batting|who's batting|who is bowling|who's bowling)\b/.test(
+      q,
+    )
+  ) {
     const chase =
       s.target !== null
         ? `, chasing ${s.target} (need ${s.needed} from ${s.ballsRemaining} balls, RRR ${s.requiredRate ?? 'N/A'})`
@@ -496,4 +624,91 @@ export function askTheMatch(
     verified: false,
     answer: `I couldn't map that question to a verified live-match stat ${tag}. Try asking: "Who is the highest scorer?", "Most wickets?", "Current partnership?", "Last 5 overs?", "Who dismissed Kohli?", or "Compare Rohit and Kohli".`,
   };
+}
+
+// ---------- Tier-3 Compact Grounded AI Fallback (with 15s cache) ----------
+
+const aiAskCache = new Map<string, { expiresAt: number; result: AskResult }>();
+
+function compactAskDigest(state: Match): string {
+  const card = current(state);
+  const s = score(card);
+  const topBat = Object.entries(card.batters)
+    .filter(([, b]) => b.balls > 0 || b.runs > 0)
+    .sort((a, b) => b[1].runs - a[1].runs)[0];
+  const topBowl = Object.entries(card.bowlers).sort(
+    (a, b) => b[1].wickets - a[1].wickets || a[1].runs - b[1].runs,
+  )[0];
+  const parts = [
+    `Game #${state.gameId} Inn ${card.innings}`,
+    `${card.team} ${s.runs}/${s.wickets} (${s.overs} ov, ${phase(card)}, CRR ${s.runRate ?? 0})`,
+    s.target !== null ? `Target ${s.target}, need ${s.needed} off ${s.ballsRemaining}b, RRR ${s.requiredRate ?? 'N/A'}` : 'Batting first',
+    `Crease: ${card.striker}*, ${card.nonStriker} | Bowler: ${card.bowler}`,
+    topBat ? `Top bat: ${topBat[0]} ${topBat[1].runs}(${topBat[1].balls})` : '',
+    topBowl ? `Top bowl: ${topBowl[0]} ${topBowl[1].wickets}/${topBowl[1].runs}` : '',
+    state.result ? `Result: ${state.result.winner ?? 'Tie'} by ${state.result.margin} ${state.result.by}` : '',
+  ].filter(Boolean);
+  return parts.join(' | ');
+}
+
+/**
+ * 3-tier Ask funnel:
+ *  1) Exact deterministic intent router (0 neurons, <2ms, safety blocks first)
+ *  2) Zero-cost typo/slang normalizer + Levenshtein fuzzy matcher (0 neurons, <2ms)
+ *  3) Tiny compact LLM reply (~0.4 neurons, ONLY for casual/open-ended questions)
+ */
+export async function askTheMatchWithAi(
+  state: Match,
+  rawQuestion: string,
+  history: AskHistoryTurn[] | undefined,
+  gateway?: AiGateway,
+): Promise<AskResult> {
+  // Tier 1: Exact deterministic match + safety blocks
+  const exact = askTheMatch(state, rawQuestion, history);
+  if (exact.intent !== 'unsupported') return exact;
+
+  // Tier 2: Zero-cost typo / abbreviation normalization
+  const normalized = normalizeAskQuestion(rawQuestion);
+  if (normalized && normalized !== rawQuestion.trim().toLowerCase()) {
+    const fuzzy = askTheMatch(state, normalized, history);
+    if (fuzzy.intent !== 'unsupported') return fuzzy;
+  }
+
+  // Tier 3: Short grounded AI response (never called on safety/future blocks!)
+  if (!gateway || !gateway.hasProviders || state.seq === 0) {
+    return exact;
+  }
+
+  const cacheKey = `${state.gameId}:${state.seq}:${normalized}`;
+  const cached = aiAskCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.result;
+  }
+
+  try {
+    const res = await gateway.generate({
+      task: 'ask',
+      system:
+        'You are a concise cricket match assistant. Reply in ONE short natural sentence (max 22 words). Use ONLY numbers and player names from the match snapshot; never invent stats or promise future outcomes.',
+      prompt: `Snapshot: ${compactAskDigest(state)}\nQuestion: ${rawQuestion.trim()}`,
+      maxTokens: 55,
+      temperature: 0.25,
+      timeoutMs: 4000,
+    });
+    const text = res.text.trim();
+    if (!text) return exact;
+    const out: AskResult = {
+      answer: `${text} (game #${state.gameId}, seq #${state.seq})`,
+      seq: state.seq,
+      gameId: state.gameId,
+      intent: 'ai_conversational',
+      verified: false,
+      source: 'ai',
+    };
+    if (aiAskCache.size >= 120) aiAskCache.clear();
+    aiAskCache.set(cacheKey, { expiresAt: Date.now() + 15_000, result: out });
+    return out;
+  } catch {
+    return exact;
+  }
 }

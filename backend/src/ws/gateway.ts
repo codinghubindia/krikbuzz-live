@@ -314,9 +314,17 @@ export class WsGateway {
             const rows = await this.reader.after(this.matchId, client.lastSentSeq, target, 128);
             if (client.ws.readyState !== WebSocket.OPEN) return;
             for (const row of rows) {
-              const nextSeq = client.lastSentSeq + 1;
               if (!this.safeSend(client, row)) return;
-              client.lastSentSeq = nextSeq;
+              let actualSeq = client.lastSentSeq + 1;
+              try {
+                const parsed = JSON.parse(row) as { seq?: number };
+                if (typeof parsed.seq === 'number' && parsed.seq > client.lastSentSeq) {
+                  actualSeq = parsed.seq;
+                }
+              } catch {
+                // Keep sequential fallback if payload is non-JSON.
+              }
+              client.lastSentSeq = actualSeq;
             }
             await new Promise<void>((r) => setImmediate(r));
             continue;

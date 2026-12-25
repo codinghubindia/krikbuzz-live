@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { createAuthMiddleware } from '../auth/middleware.ts';
 import { createInMemoryRateLimiter } from '../auth/rateLimit.ts';
-import { askTheMatch } from '../ai/ask.ts';
+import { askTheMatchWithAi } from '../ai/ask.ts';
+import type { AiGateway } from '../ai/gateway.ts';
 import type { AiArtifactRepository } from '../ai/repository.ts';
 import type { Match } from '../match.ts';
 
@@ -26,6 +27,7 @@ export interface AiRouterOptions {
   jwtSecret: string;
   getMatchState: () => Match | Promise<Match>;
   artifacts: AiArtifactRepository;
+  aiGateway?: AiGateway;
 }
 
 export function createAiRouter(options: AiRouterOptions) {
@@ -44,7 +46,12 @@ export function createAiRouter(options: AiRouterOptions) {
       return;
     }
     const state = await options.getMatchState();
-    const result = askTheMatch(state, parsed.data.question, parsed.data.history);
+    const result = await askTheMatchWithAi(
+      state,
+      parsed.data.question,
+      parsed.data.history,
+      options.aiGateway,
+    );
     res.json(result);
   });
 

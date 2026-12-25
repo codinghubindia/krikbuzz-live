@@ -108,12 +108,15 @@ function compactBallFact(ball: Ball): string {
   return `seq=${ball.seq} | Over ${ov} | Bowler: ${ball.bowler} | Batter: ${ball.batter} | Event: ${formatEventLabel(ball)} | Score: ${ball.team} ${ball.score.runs}/${ball.score.wickets}`;
 }
 
+export type CommentaryIdleMode = 'skip' | 'batch';
+
 export class CommentaryService {
   private readonly gateway: AiGateway;
   private readonly repo: AiArtifactRepository;
   private readonly bus: EventBus;
   private readonly matchId: string;
   private readonly batchSize: number;
+  private readonly idleMode: CommentaryIdleMode;
   private idleBuffer: Ball[] = [];
 
   constructor(options: {
@@ -122,22 +125,38 @@ export class CommentaryService {
     bus: EventBus;
     matchId?: string;
     batchSize?: number;
+    idleMode?: CommentaryIdleMode;
   }) {
     this.gateway = options.gateway;
     this.repo = options.repo;
     this.bus = options.bus;
     this.matchId = options.matchId ?? 'demo';
     this.batchSize = options.batchSize ?? 8;
+    this.idleMode = options.idleMode ?? 'batch';
   }
 
   /**
    * Generates commentary once per delivery.
-   * - When viewers are active: low-latency single-ball generation.
-   * - When idle (0 viewers): micro-batches deliveries to amortize prompt overhead under free quotas.
+   * - When viewers are active: low-latency single-ball AI generation.
+   * - When idle (0 viewers):
+   *   - 'skip' (zero-budget default in worker): persists an honest deterministic fallback (0 AI tokens).
+   *   - 'batch': micro-batches deliveries to amortize prompt overhead.
    */
   async handleBall(ball: Ball, activeViewers: number): Promise<CommentaryRecord[]> {
     if (activeViewers > 0) {
       const rec = await this.generateSingle(ball);
+      return [rec];
+    }
+
+    if (this.idleMode === 'skip') {
+      const rec = await this.persistAndPublish(
+        ball,
+        formatDeterministicCommentary(ball),
+        'fallback',
+        'deterministic',
+        'template-v1',
+        null,
+      );
       return [rec];
     }
 
