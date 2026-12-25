@@ -76,10 +76,11 @@ export function checkCommentaryFacts(text: string, ball: Ball): { ok: boolean; r
   if (!lower.includes(ball.batter.toLowerCase())) return { ok: false, reason: 'missing_batter' };
   if (!lower.includes(ball.bowler.toLowerCase())) return { ok: false, reason: 'missing_bowler' };
 
-  // Strip the score (e.g. "158/3") and over notation (e.g. "18.6") before checking claims.
+  // Strip the score (e.g. "158/3"), over notation (e.g. "18.6"), and explicit negation "no wicket".
   const withoutScoreAndOver = lower
     .replace(/\b\d+\s*\/\s*\d+\b/g, ' ')
-    .replace(/\b\d+\.\d+\b/g, ' ');
+    .replace(/\b\d+\.\d+\b/g, ' ')
+    .replace(/\bno\s+wickets?\b/g, ' ');
 
   // Reject invented pitch/shot/fielding/streak claims not present in ball data.
   const inventedMatch = withoutScoreAndOver.match(INVENTED_DETAIL_RE);
@@ -151,14 +152,14 @@ function formatEventLabel(ball: Ball): string {
     const how = ball.wicket === 'runOut' ? 'run out' : String(ball.wicket);
     return `WICKET (${ball.dismissed} out, ${how})`;
   }
-  if (ball.extraType === 'wide') return `WIDE (+${ball.runs} extra${ball.runs === 1 ? '' : 's'}, no wicket)`;
-  if (ball.extraType === 'noBall') return `NO-BALL (+${ball.runs} run${ball.runs === 1 ? '' : 's'}, free hit next, no wicket)`;
-  if (ball.extraType === 'bye') return `${ball.runs} BYE${ball.runs === 1 ? '' : 'S'} (not off bat, no wicket)`;
-  if (ball.extraType === 'legBye') return `${ball.runs} LEG BYE${ball.runs === 1 ? '' : 'S'} (not off bat, no wicket)`;
-  if (ball.batterRuns === 6) return 'SIX (6 runs off the bat, no wicket)';
-  if (ball.batterRuns === 4) return 'FOUR (4 runs off the bat, no wicket)';
-  if (ball.runs === 0) return 'DOT BALL (0 runs, no wicket)';
-  return `${ball.runs} run${ball.runs === 1 ? '' : 's'} (no wicket)`;
+  if (ball.extraType === 'wide') return `WIDE +${ball.runs}`;
+  if (ball.extraType === 'noBall') return `NO-BALL +${ball.runs}, free hit next`;
+  if (ball.extraType === 'bye') return `${ball.runs} bye${ball.runs === 1 ? '' : 's'}`;
+  if (ball.extraType === 'legBye') return `${ball.runs} leg bye${ball.runs === 1 ? '' : 's'}`;
+  if (ball.batterRuns === 6) return 'SIX (6 runs)';
+  if (ball.batterRuns === 4) return 'FOUR (4 runs)';
+  if (ball.runs === 0) return 'DOT BALL (0 runs)';
+  return `${ball.runs} run${ball.runs === 1 ? '' : 's'}`;
 }
 
 function compactBallFact(ball: Ball): string {
