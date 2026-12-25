@@ -180,7 +180,7 @@ export class CommentaryService {
     this.repo = options.repo;
     this.bus = options.bus;
     this.matchId = options.matchId ?? 'demo';
-    this.batchSize = options.batchSize ?? 8;
+    this.batchSize = options.batchSize ?? 6;
     this.idleMode = options.idleMode ?? 'batch';
   }
 
@@ -233,9 +233,15 @@ export class CommentaryService {
         prompt: batch.map(compactBallFact).join('\n'),
         maxTokens: batch.length * 24,
         temperature: 0.1,
+        timeoutMs: 12_000,
         jsonMode: true,
       });
-      const parsed = JSON.parse(res.text) as Record<string, string>;
+      const jsonText = (() => {
+        const s = res.text.indexOf('{');
+        const e = res.text.lastIndexOf('}');
+        return s !== -1 && e > s ? res.text.slice(s, e + 1) : res.text;
+      })();
+      const parsed = JSON.parse(jsonText) as Record<string, string>;
       const results: CommentaryRecord[] = [];
       for (const ball of batch) {
         const line = String(parsed[String(ball.seq)] ?? '').trim();

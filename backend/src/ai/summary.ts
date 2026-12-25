@@ -186,6 +186,7 @@ export class InningsSummaryService {
         prompt: JSON.stringify(digest),
         maxTokens: 320,
         temperature: 0.15,
+        timeoutMs: 12_000,
         jsonMode: true,
       });
       const parsed = summaryOutputSchema.parse(JSON.parse(extractJsonObject(res.text)));
