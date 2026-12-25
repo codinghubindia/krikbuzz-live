@@ -57,9 +57,10 @@ export function attachAuthoritativeScore(aiText: string, ball: Ball): string {
  * Validates that generated commentary only references players involved in this delivery
  * and does not falsely claim a wicket, wrong run count, or invented delivery/field details.
  */
-export function validateCommentaryFacts(text: string, ball: Ball): boolean {
+export function checkCommentaryFacts(text: string, ball: Ball): { ok: boolean; reason?: string } {
   const cleaned = text.trim();
-  if (cleaned.length < 8 || cleaned.length > 220) return false;
+  if (cleaned.length < 8) return { ok: false, reason: `too_short(${cleaned.length})` };
+  if (cleaned.length > 220) return { ok: false, reason: `too_long(${cleaned.length})` };
 
   const allowed = new Set(
     [ball.batter, ball.nonStriker, ball.bowler, ball.dismissed].filter(Boolean) as string[],
@@ -67,14 +68,13 @@ export function validateCommentaryFacts(text: string, ball: Ball): boolean {
   for (const player of ALL_PLAYERS) {
     if (allowed.has(player)) continue;
     const re = new RegExp(`\\b${player}\\b`, 'i');
-    if (re.test(cleaned)) return false;
+    if (re.test(cleaned)) return { ok: false, reason: `wrong_player(${player})` };
   }
 
   const lower = cleaned.toLowerCase();
   // Ensure the commentary actually names both key actors from this delivery.
-  if (!lower.includes(ball.batter.toLowerCase()) || !lower.includes(ball.bowler.toLowerCase())) {
-    return false;
-  }
+  if (!lower.includes(ball.batter.toLowerCase())) return { ok: false, reason: 'missing_batter' };
+  if (!lower.includes(ball.bowler.toLowerCase())) return { ok: false, reason: 'missing_bowler' };
 
   // Strip the score (e.g. "158/3") and over notation (e.g. "18.6") before checking claims.
   const withoutScoreAndOver = lower
@@ -82,7 +82,8 @@ export function validateCommentaryFacts(text: string, ball: Ball): boolean {
     .replace(/\b\d+\.\d+\b/g, ' ');
 
   // Reject invented pitch/shot/fielding/streak claims not present in ball data.
-  if (INVENTED_DETAIL_RE.test(withoutScoreAndOver)) return false;
+  const inventedMatch = withoutScoreAndOver.match(INVENTED_DETAIL_RE);
+  if (inventedMatch) return { ok: false, reason: `invented(${inventedMatch[0]})` };
 
   if (
     !ball.isWicket &&
@@ -90,7 +91,7 @@ export function validateCommentaryFacts(text: string, ball: Ball): boolean {
       withoutScoreAndOver,
     )
   ) {
-    return false;
+    return { ok: false, reason: 'false_wicket' };
   }
 
   const isSix = ball.batterRuns === 6;
@@ -98,43 +99,51 @@ export function validateCommentaryFacts(text: string, ball: Ball): boolean {
   const sixRe = /\b(?:six|sixer|sixers|sixed|sixes|maximum|maximums|over\s+the\s+rope|6\s+runs?)\b/;
   const fourRe = /\b(?:four|fours|boundary|boundaries|4\s+runs?)\b/;
 
-  if (!isSix && sixRe.test(withoutScoreAndOver)) return false;
-  if (!isFour && fourRe.test(withoutScoreAndOver)) return false;
+  if (!isSix && sixRe.test(withoutScoreAndOver)) return { ok: false, reason: 'false_six' };
+  if (!isFour && fourRe.test(withoutScoreAndOver)) return { ok: false, reason: 'false_four' };
 
-  if (ball.extraType !== 'wide' && /\b(?:wide|wides)\b/.test(withoutScoreAndOver)) return false;
-  if (ball.extraType !== 'noBall' && /\b(?:no[- ]?ball|free\s+hit)\b/.test(withoutScoreAndOver)) return false;
+  if (ball.extraType !== 'wide' && /\b(?:wide|wides)\b/.test(withoutScoreAndOver)) {
+    return { ok: false, reason: 'false_wide' };
+  }
+  if (ball.extraType !== 'noBall' && /\b(?:no[- ]?ball|free\s+hit)\b/.test(withoutScoreAndOver)) {
+    return { ok: false, reason: 'false_noball' };
+  }
   if (
     ball.extraType !== 'bye' &&
     ball.extraType !== 'legBye' &&
     /\b(?:bye|byes|leg[- ]?bye|leg[- ]?byes)\b/.test(withoutScoreAndOver)
   ) {
-    return false;
+    return { ok: false, reason: 'false_bye' };
   }
 
   if (ball.runs === 0 && /\b(?:single|double|triple|scores?\s+[1-6]|for\s+[1-6]|[1-6]\s+runs?)\b/.test(withoutScoreAndOver)) {
-    return false;
+    return { ok: false, reason: 'false_runs_on_dot' };
   }
 
   // Exact run-count checks for clean legal scoring shots (1, 2, 3, 4, 6).
   if (ball.extraType === null && !ball.isWicket) {
     if (ball.runs === 1 && /\b(?:dot|no\s+run|two|double|three|triple|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
-      return false;
+      return { ok: false, reason: 'wrong_runs_on_1' };
     }
     if (ball.runs === 2 && /\b(?:dot|no\s+run|single|one\s+run|three|triple|1\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
-      return false;
+      return { ok: false, reason: 'wrong_runs_on_2' };
     }
     if (ball.runs === 3 && /\b(?:dot|no\s+run|single|one\s+run|two|double|1\s+runs?|2\s+runs?)\b/.test(withoutScoreAndOver)) {
-      return false;
+      return { ok: false, reason: 'wrong_runs_on_3' };
     }
     if (isFour && /\b(?:dot|no\s+run|single|double|triple|1\s+runs?|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
-      return false;
+      return { ok: false, reason: 'wrong_runs_on_4' };
     }
     if (isSix && /\b(?:dot|no\s+run|single|double|triple|1\s+runs?|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
-      return false;
+      return { ok: false, reason: 'wrong_runs_on_6' };
     }
   }
 
-  return true;
+  return { ok: true };
+}
+
+export function validateCommentaryFacts(text: string, ball: Ball): boolean {
+  return checkCommentaryFacts(text, ball).ok;
 }
 
 function formatEventLabel(ball: Ball): string {
@@ -229,7 +238,7 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary_batch',
         system:
-          'Write one short factual T20 line per delivery (max 12 words each, NO score). Include BOTH bowler and batter names and the exact event only. NEVER invent shot types, ball lengths, field positions, maidens, sixes, fours, or wickets. Reply ONLY with a JSON object mapping seq string to line.',
+          'Write one crisp factual T20 line per delivery (max 12 words each, NO score). Include BOTH bowler and batter names and exact event only. Avoid shot names, ball lengths, field positions, maidens, or invented extras. Reply ONLY with a JSON object mapping each numeric seq key (e.g. {"4693": "..."}) to its line.',
         prompt: batch.map(compactBallFact).join('\n'),
         maxTokens: batch.length * 24,
         temperature: 0.1,
@@ -241,20 +250,29 @@ export class CommentaryService {
         const e = res.text.lastIndexOf('}');
         return s !== -1 && e > s ? res.text.slice(s, e + 1) : res.text;
       })();
-      const parsed = JSON.parse(jsonText) as Record<string, string>;
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      const entries = Object.entries(parsed);
       const results: CommentaryRecord[] = [];
       for (const ball of batch) {
-        const line = String(parsed[String(ball.seq)] ?? '').trim();
-        const valid = validateCommentaryFacts(line, ball);
-        if (!valid) {
-          console.warn(`[commentary] batch fact-check rejected seq=${ball.seq}; using fallback`);
+        const keyStr = String(ball.seq);
+        const rawVal =
+          parsed[keyStr] ??
+          parsed[`seq=${keyStr}`] ??
+          parsed[`seq_${keyStr}`] ??
+          entries.find(([k]) => k.replace(/\D+/g, '') === keyStr)?.[1];
+        const line = typeof rawVal === 'string' ? rawVal.trim() : '';
+        const check = checkCommentaryFacts(line, ball);
+        if (!check.ok) {
+          console.warn(
+            `[commentary] batch rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(line.slice(0, 70))}`,
+          );
         }
         const rec = await this.persistAndPublish(
           ball,
-          valid ? attachAuthoritativeScore(line, ball) : formatDeterministicCommentary(ball),
-          valid ? 'ai' : 'fallback',
-          valid ? res.provider : 'deterministic',
-          valid ? res.model : 'template-v1',
+          check.ok ? attachAuthoritativeScore(line, ball) : formatDeterministicCommentary(ball),
+          check.ok ? 'ai' : 'fallback',
+          check.ok ? res.provider : 'deterministic',
+          check.ok ? res.model : 'template-v1',
           Math.round(res.latencyMs / batch.length),
         );
         results.push(rec);
@@ -303,16 +321,18 @@ export class CommentaryService {
         maxTokens: 28,
         temperature: 0.1,
       });
-      const valid = validateCommentaryFacts(res.text, ball);
-      if (!valid) {
-        console.warn(`[commentary] single fact-check rejected seq=${ball.seq}; using fallback`);
+      const check = checkCommentaryFacts(res.text, ball);
+      if (!check.ok) {
+        console.warn(
+          `[commentary] single rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(res.text.slice(0, 70))}`,
+        );
       }
       return this.persistAndPublish(
         ball,
-        valid ? attachAuthoritativeScore(res.text, ball) : formatDeterministicCommentary(ball),
-        valid ? 'ai' : 'fallback',
-        valid ? res.provider : 'deterministic',
-        valid ? res.model : 'template-v1',
+        check.ok ? attachAuthoritativeScore(res.text, ball) : formatDeterministicCommentary(ball),
+        check.ok ? 'ai' : 'fallback',
+        check.ok ? res.provider : 'deterministic',
+        check.ok ? res.model : 'template-v1',
         res.latencyMs,
       );
     } catch (err) {
