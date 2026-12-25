@@ -2,6 +2,7 @@
 
 Real-time, mobile-first, AI-powered T20 cricket match centre built for **AccioJob India AI Open 2026**.
 
+- **Live deployment:** https://krikbuzz-live.indonesiacentral.cloudapp.azure.com
 - **Demo match ID:** `demo` (constant public ID; internal `gameId` increments across continuous looping T20 matches)
 - **Delivery cadence:** `BALL_INTERVAL_MS=2700` (continuous loop forever, global monotonic `seq`)
 - **Architecture:** Node.js 24 LTS · TypeScript · Express 5 · Native `ws` · PostgreSQL 17 · Drizzle ORM · Redis 7 · BullMQ · Argon2id · JWT (`jose`) · Zod · Web Push · React 19 · Vite 6 · Tailwind v4 · Zustand · TanStack Query · Recharts · Framer Motion · Caddy 2 · Docker Compose
@@ -21,11 +22,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guara
 | Over predictions (`0-5` / `6-10` / `11+`, 10/3/0 scoring) | **Live** | Atomic wide/no-ball locking, void incomplete overs, live tracking meter |
 | Live leaderboard & podium | **Live** | Real-time WS updates, streaks, accuracy, top-3 podium |
 | Moderated fan chat | **Live** | Redis Lua `5 msgs / 10s` (`429`), English + Hinglish + fail-closed (`422`/`503`) |
-| Ask the Match (grounded stats Q&A) | **Live** | 17 deterministic allowlisted intents (55/55 evals PASS, zero SQL generation) |
+| Ask the Match (grounded Q&A + typo/AI fallback) | **Live** | 3-tier funnel: 17 deterministic intents (`0` neurons) → slang/OSA typo normalizer → compact grounded AI fallback (15s cache, shared Redis `9,500`-neuron cap) |
 | Auth & RBAC (Argon2id + JWT) | **Live** | Server-side `fan`/`admin`, env-only admin provisioning, rejects client `role` |
 | Desktop fixed `Chat · Ask` rail + mobile bottom sheet | **Live** | Shared Zustand state, independent scrolling |
 | Extras: SFX, Share Poster PNG, `Ctrl+K`, PWA offline cache, Voice Ask | **Live** | Opt-in Web Audio, client-side Canvas PNG, IndexedDB cache |
-| Web Push wicket alerts | **Optional** | Requires `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` in `.env` |
+| Web Push wicket alerts | **Live** | VAPID-signed, deduplicated per `seq`, auto-cleans expired endpoints (triggered by `simulator` & `/simulate` when `VAPID_*` keys are set) |
 
 ---
 
@@ -63,7 +64,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the **Azure for Students \$0 ou
 ## Test Logins & Access
 
 - **Public spectator access:** Live scoreboard, commentary, scorecard, rankings, and WebSocket stream require **no login**.
-- **Fan account:** Sign up directly in the UI (`Sign in → Sign Up`) or via `POST /api/auth/signup` (role is always server-assigned as `fan`).
+- **Demo fan login (for evaluators):** `ai@gmail.com` / `Password@123` (role: `fan`), or create your own account via `Sign in → Sign Up` / `POST /api/auth/signup` (role is always server-assigned as `fan`).
 - **Admin account:** Provisioned strictly via `ADMIN_EMAIL` / `ADMIN_PASSWORD` environment variables (never hardcoded or committed to the repository). Required only for `POST /api/matches/:id/simulate` and `GET /api/admin/metrics`.
 
 ---
@@ -90,12 +91,16 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the **Azure for Students \$0 ou
 
 ```sh
 cd backend
-npm test                                                           # 47/47 automated tests PASS
+npm test                                                           # 52/52 automated tests PASS
+npm run probe:live -- --url https://krikbuzz-live.indonesiacentral.cloudapp.azure.com --clients 60 --rounds 5
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 5
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 7 --storm
 npm run probe:live -- --url http://127.0.0.1 --clients 250 --rounds 5
 npm run load:mixed -- --url http://127.0.0.1 --ws 100 --http 15 --duration 20
 ```
+
+**Measured on live public Azure HTTPS/WSS (`https://krikbuzz-live.indonesiacentral.cloudapp.azure.com`):**
+- **60 live clients (India ↔ Indonesia):** `300/300` delivered, `0` dup / `0` gap, **`1 ms` spread** across all 60 clients on steady-state balls (`seq 189–190`).
 
 **Measured on live 7-container Docker Compose (`http://127.0.0.1`, Caddy → `api-1`/`api-2` → Redis 7 → PG 17):**
 - **60 live clients:** `300/300` delivered, `0` dup / `0` gap, `avg 21.3 ms`, `p95 27 ms`, `max 28 ms` (`60/60 PASS`).

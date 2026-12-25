@@ -7,6 +7,7 @@ import { seedReferenceData } from '../db/seed.ts';
 import { pruneExpiredData } from '../db/retention.ts';
 import { PgMatchRepository } from '../db/repositories.ts';
 import { PgPredictionRepository } from '../predictions/repository.ts';
+import { PgPushSubscriptionRepository, PushNotificationService } from '../push/service.ts';
 import { RedisEventBus } from '../redis/bus.ts';
 import { RedisPresenceTracker } from '../redis/presence.ts';
 import { PgLeaderElector } from '../simulator/leader.ts';
@@ -45,6 +46,12 @@ async function main() {
   const outbox = new OutboxRelay(new PgOutboxStore(pool), bus, 'demo');
   const matchRepo = new PgMatchRepository(pool, 'demo');
   const predictions = new PgPredictionRepository(pool);
+  const pushService = new PushNotificationService({
+    repo: new PgPushSubscriptionRepository(pool),
+    publicKey: process.env.VAPID_PUBLIC_KEY || undefined,
+    privateKey: process.env.VAPID_PRIVATE_KEY || undefined,
+    subject: process.env.VAPID_SUBJECT || undefined,
+  });
 
   let activeViewers = 0;
   let lastGameId: number | null = null;
@@ -118,6 +125,21 @@ async function main() {
         }
       } catch (err) {
         console.error('AI job enqueue failed (live delivery unaffected):', err);
+      }
+
+      if (result.ball.isWicket && pushService.configured) {
+        void pushService
+          .notifyWicket('demo', result.ball)
+          .then((res) => {
+            if (res.sent > 0 || res.removed > 0) {
+              console.log(
+                `[push] wicket seq=${result.ball.seq} sent=${res.sent} skipped=${res.skippedDuplicates} removed=${res.removed}`,
+              );
+            }
+          })
+          .catch((err) => {
+            console.warn('[push] wicket notify failed:', err instanceof Error ? err.message : String(err));
+          });
       }
       return result.ball;
     },

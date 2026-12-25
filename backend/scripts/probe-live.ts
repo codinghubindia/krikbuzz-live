@@ -76,6 +76,7 @@ async function main() {
   let stormReconnected = false;
   let startSeq: number | null = null;
   let targetEndSeq: number | null = null;
+  let clockOffsetMs = 0; // serverMs - localMs (compensates for Windows vs Azure NTP drift)
   let completedClients = 0;
 
   const done = Promise.withResolvers<void>();
@@ -123,7 +124,7 @@ async function main() {
       if (isReplayedBall) {
         st.replayedCount++;
       } else if (typeof b.timestamp === 'number') {
-        const delta = Date.now() - b.timestamp;
+        const delta = Math.round(Date.now() + clockOffsetMs - b.timestamp);
         if (delta >= 0) {
           st.liveLatencies.push(delta);
           const list = perBall.get(b.seq) ?? [];
@@ -178,15 +179,35 @@ async function main() {
   }
 
   try {
+    // Snapshot startSeq and estimate HTTP server clock offset BEFORE opening sockets
+    // so early clients never discard the first ball during a slow cross-region handshake.
+    const t0 = Date.now();
+    const snapRes = await fetch(`${baseUrl}/api/matches/demo`);
+    const t1 = Date.now();
+    const snap = (await snapRes.json()) as { seq: number };
+    const dateHdr = snapRes.headers.get('date');
+    if (dateHdr) {
+      const serverMs = Date.parse(dateHdr);
+      if (Number.isFinite(serverMs)) {
+        // HTTP Date has 1s granularity (+500ms expected midpoint).
+        clockOffsetMs = serverMs + 500 - (t0 + t1) / 2;
+      }
+    }
+    startSeq = snap.seq;
+    targetEndSeq = startSeq + rounds;
     console.log(
-      `Connecting ${clientCount} WebSocket clients to ${wsBase} (rounds=${rounds}, storm=${storm})...`,
+      `Snapshot seq=${startSeq}, est. clockOffset=${Math.round(clockOffsetMs)}ms. Measuring seq ${startSeq + 1}..${targetEndSeq}...`,
+    );
+
+    console.log(
+      `Connecting ${clientCount} WebSocket clients to ${wsBase}&since=${startSeq} (rounds=${rounds}, storm=${storm})...`,
     );
     const connectStart = Date.now();
     for (let offset = 0; offset < clientCount; offset += 100) {
       const end = Math.min(clientCount, offset + 100);
       const batch: Promise<unknown>[] = [];
       for (let i = offset; i < end; i++) {
-        const ws = new WebSocket(wsBase);
+        const ws = new WebSocket(`${wsBase}&since=${startSeq}`);
         sockets[i] = ws;
         attach(ws, i, false);
         batch.push(once(ws, 'open'));
@@ -194,11 +215,6 @@ async function main() {
       await Promise.all(batch);
     }
     console.log(`All ${clientCount} clients connected in ${Date.now() - connectStart}ms.`);
-
-    const snap = (await (await fetch(`${baseUrl}/api/matches/demo`)).json()) as { seq: number };
-    startSeq = snap.seq;
-    targetEndSeq = startSeq + rounds;
-    console.log(`Measuring seq ${startSeq + 1}..${targetEndSeq}...`);
 
     await done.promise;
 
