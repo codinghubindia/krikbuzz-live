@@ -12,6 +12,7 @@ import {
 } from '../match.ts';
 
 import type { AiGateway } from './gateway.ts';
+import { verifyNumericClaims } from './summary.ts';
 
 export interface AskHistoryTurn {
   question: string;
@@ -565,6 +566,7 @@ export function askTheMatch(
     );
   if (
     !isOpinionQuestion &&
+    mentioned.length === 0 &&
     /\b(match situation|current score|total score|total runs|live score|what(?:'s|s| is)(?: the)?(?: total| current| live)? score|score\b|how many runs\b|how many wickets\b|wickets? fallen|current run rate|\bcrr\b|\bovers? bowled\b|status|summary|who is batting|who's batting|who is bowling|who's bowling)\b/.test(
       q,
     )
@@ -697,6 +699,10 @@ export async function askTheMatchWithAi(
     });
     const text = res.text.trim();
     if (!text) return exact;
+    const digest = compactAskDigest(state);
+    if (!verifyNumericClaims(text, digest)) {
+      return exact;
+    }
     const out: AskResult = {
       answer: `${text} (game #${state.gameId}, seq #${state.seq})`,
       seq: state.seq,

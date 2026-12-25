@@ -44,6 +44,7 @@ interface AppState {
   logout: () => void;
   setConnection: (status: ConnectionStatus) => void;
   setSnapshot: (snapshot: MatchSnapshot, opts?: { offline?: boolean }) => void;
+  hydrateHistory: (balls: BallEvent[]) => void;
   applyBall: (ball: BallEvent) => void;
   applyCommentary: (item: CommentaryItem) => void;
   setChatHistory: (messages: ChatMessage[]) => void;
@@ -122,6 +123,19 @@ export const useAppStore = create<AppState>((set) => ({
       lastUpdatedAt: Date.now(),
       isStaleOffline: !!opts?.offline,
     })),
+
+  hydrateHistory: (incoming) =>
+    set((s) => {
+      if (!incoming.length) return s;
+      // Merge historical deliveries by seq without firing live toasts/SFX or regressing lastAppliedSeq.
+      const bySeq = new Map<number, BallEvent>();
+      for (const b of s.balls) bySeq.set(b.seq, b);
+      for (const b of incoming) {
+        if (!bySeq.has(b.seq)) bySeq.set(b.seq, b);
+      }
+      const merged = [...bySeq.values()].sort((a, b) => b.seq - a.seq).slice(0, 120);
+      return { balls: merged };
+    }),
 
   applyBall: (ball) =>
     set((s) => {

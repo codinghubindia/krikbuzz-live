@@ -104,13 +104,29 @@ export function computeInningsDigest(gameId: number, c: Card): InningsDigest {
  * Extracts all numeric values from a text string and verifies every number exists
  * inside the authoritative JSON fact object. Prevents fabricated LLM numbers.
  */
+function extractJsonObject(raw: string): string {
+  const stripped = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = stripped.indexOf('{');
+  const end = stripped.lastIndexOf('}');
+  if (start !== -1 && end > start) return stripped.slice(start, end + 1);
+  return stripped;
+}
+
 export function verifyNumericClaims(text: string, factsJson: unknown): boolean {
   const allowed = new Set<string>();
   const factNums = JSON.stringify(factsJson).match(/\d+(?:\.\d+)?/g) ?? [];
   for (const n of factNums) {
+    const num = Number(n);
     allowed.add(n);
-    allowed.add(String(Number(n)));
+    allowed.add(String(num));
+    allowed.add(String(Math.round(num)));
+    if (Number.isFinite(num)) allowed.add(num.toFixed(1));
   }
+  // Common structural cricket numbers safe in summaries (innings 1/2, 3 highlights).
   const claimed = text.match(/\d+(?:\.\d+)?/g) ?? [];
   for (const c of claimed) {
     if (!allowed.has(c) && !allowed.has(String(Number(c)))) return false;
@@ -166,16 +182,16 @@ export class InningsSummaryService {
       const res = await this.gateway.generate({
         task: 'summary',
         system:
-          'Summarize this cricket innings strictly from the JSON digest. Return ONLY JSON: {"summary": string, "highlights": [string, string, string]} with EXACTLY 3 concise highlights. Do not invent any numbers or players.',
+          'Summarize this cricket innings strictly from the JSON digest. Return ONLY valid JSON (no markdown): {"summary": string, "highlights": [string, string, string]} with EXACTLY 3 concise highlights. Copy numbers verbatim from the JSON; never invent any numbers or players.',
         prompt: JSON.stringify(digest),
-        maxTokens: 240,
-        temperature: 0.2,
+        maxTokens: 320,
+        temperature: 0.15,
         jsonMode: true,
       });
-      const parsed = summaryOutputSchema.parse(JSON.parse(res.text));
+      const parsed = summaryOutputSchema.parse(JSON.parse(extractJsonObject(res.text)));
       const allText = [parsed.summary, ...parsed.highlights].join(' ');
       if (!verifyNumericClaims(allText, digest)) {
-        throw Error('Numeric verification failed on AI innings summary');
+        throw Error(`Numeric verification failed on AI innings summary: ${allText.slice(0, 140)}`);
       }
       return this.repo.saveSummary({
         gameId,

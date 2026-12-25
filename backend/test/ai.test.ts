@@ -14,6 +14,7 @@ import {
   type QuotaStore,
 } from '../src/ai/gateway.ts';
 import {
+  attachAuthoritativeScore,
   CommentaryService,
   formatDeterministicCommentary,
   validateCommentaryFacts,
@@ -226,8 +227,9 @@ test('CommentaryService supports live single-ball mode, idle micro-batching, and
       if (req.task === 'commentary_batch') {
         const lines = req.prompt.split('\n').map((l) => {
           const seq = l.match(/seq=(\d+)/)?.[1] ?? '';
-          const bwl = l.match(/Bowler:\s*([^|]+)/)?.[1]?.trim() ?? '';
-          const btr = l.match(/Batter:\s*([^|]+)/)?.[1]?.trim() ?? '';
+          const match = l.match(/\|\s*([^|]+?)\s+to\s+([^|]+?)\s*\|/);
+          const bwl = match?.[1]?.trim() ?? '';
+          const btr = match?.[2]?.trim() ?? '';
           return { seq, bwl, btr };
         });
         const mapped = Object.fromEntries(
@@ -640,4 +642,137 @@ test('Shared QuotaStore enforces the 9,500-neuron daily cap across multiple AiGa
   assert.equal((await gw2.generate({ task: 'ask', system: 's', prompt: 'p' })).text, 'ok');
   await assert.rejects(() => gw2.generate({ task: 'ask', system: 's', prompt: 'p' }));
   assert.ok(events.some((e) => e.status === 'quota_skip'));
+});
+
+test('Regression: commentary validator rejects sixer, consecutive maidens, yorker, and wrong run counts', () => {
+  const store = openStore(':memory:');
+  const baseBall = store.tickOutcome({ bat: 1 }).ball;
+
+  // Exact evaluator examples (seq 3675, 3736, 3737)
+  assert.equal(
+    validateCommentaryFacts(
+      `${baseBall.bowler} delivers two consecutive maidens as ${baseBall.batter} scores 2 runs.`,
+      { ...baseBall, runs: 2, batterRuns: 2, isWicket: false, extraType: null },
+    ),
+    false,
+  );
+  assert.equal(
+    validateCommentaryFacts(
+      `${baseBall.bowler} bowls a full delivery, ${baseBall.batter} calmly strokes a sixer.`,
+      { ...baseBall, runs: 1, batterRuns: 1, isWicket: false, extraType: null },
+    ),
+    false,
+  );
+  assert.equal(
+    validateCommentaryFacts(
+      `${baseBall.bowler} bowls a full yorker, ${baseBall.batter} takes 1 run.`,
+      { ...baseBall, runs: 1, batterRuns: 1, isWicket: false, extraType: null },
+    ),
+    false,
+  );
+  // Wrong run count (claims two/double on a single)
+  assert.equal(
+    validateCommentaryFacts(
+      `${baseBall.bowler} to ${baseBall.batter}, pushed for two runs.`,
+      { ...baseBall, runs: 1, batterRuns: 1, isWicket: false, extraType: null },
+    ),
+    false,
+  );
+  // Valid factual line passes and gets server-authoritative score appended
+  const validLine = `${baseBall.bowler} to ${baseBall.batter}, quick single taken. IND 999/9.`;
+  assert.equal(
+    validateCommentaryFacts(
+      `${baseBall.bowler} to ${baseBall.batter}, quick single taken.`,
+      { ...baseBall, runs: 1, batterRuns: 1, isWicket: false, extraType: null },
+    ),
+    true,
+  );
+  assert.equal(
+    attachAuthoritativeScore(validLine, baseBall),
+    `${baseBall.bowler} to ${baseBall.batter}, quick single taken. ${baseBall.team} ${baseBall.score.runs}/${baseBall.score.wickets}.`,
+  );
+
+  store.close();
+});
+
+test('Regression: player-specific Ask queries never fall into generic team match_situation', async () => {
+  const state = buildSeededMidChaseMatch(42, 190);
+  for (const [q, player] of [
+    ['How many runs did Kohli score?', 'Kohli'],
+    ['How many runs did Rohit score?', 'Rohit'],
+    ['How many wickets did Bumrah take?', 'Bumrah'],
+  ] as const) {
+    const res = askTheMatch(state, q);
+    assert.equal(res.intent, 'player_stats', `Expected player_stats for "${q}", got ${res.intent}`);
+    assert.equal(res.verified, true);
+    assert.ok(res.answer.includes(player), res.answer);
+  }
+
+  // Tier-3 AI hallucinated number MUST be rejected by verifyNumericClaims
+  const hallucinatingGw = new AiGateway({
+    providers: [
+      {
+        name: 'mock',
+        model: 'm',
+        async generate() {
+          return {
+            text: 'It feels amazing, they already hit 999 runs today!',
+            provider: 'mock',
+            model: 'm',
+            promptTokens: 50,
+            completionTokens: 12,
+            estimatedNeurons: 0,
+            latencyMs: 5,
+          };
+        },
+      },
+    ],
+    maxRetriesPerProvider: 0,
+  });
+  const guarded = await askTheMatchWithAi(state, 'what vibe is this chase giving?', undefined, hallucinatingGw);
+  assert.equal(guarded.intent, 'unsupported');
+  assert.equal(guarded.verified, false);
+});
+
+test('Regression: InningsSummaryService parses markdown-fenced JSON cleanly as source=ai', async () => {
+  const store = openStore(':memory:');
+  const artifacts = new SqliteAiArtifactRepository(store.db);
+  const state = buildSeededMidChaseMatch(42, 140);
+  const inn1 = state.cards[0];
+
+  const fencedGw = new AiGateway({
+    providers: [
+      {
+        name: 'mock',
+        model: 'm',
+        async generate() {
+          return {
+            text:
+              'Here is the summary:\n```json\n' +
+              JSON.stringify({
+                summary: `${inn1.team} posted ${inn1.runs}/${inn1.wickets} in this competitive innings.`,
+                highlights: [
+                  `Team total reached ${inn1.runs} runs for ${inn1.wickets} wickets.`,
+                  `Controlled innings across the batting order.`,
+                  `Solid bowling discipline kept scoring balanced.`,
+                ],
+              }) +
+              '\n```',
+            provider: 'mock',
+            model: 'm',
+            promptTokens: 100,
+            completionTokens: 60,
+            estimatedNeurons: 0,
+            latencyMs: 20,
+          };
+        },
+      },
+    ],
+    maxRetriesPerProvider: 0,
+  });
+
+  const saved = await new InningsSummaryService(fencedGw, artifacts).generateAndSave(state.gameId, inn1);
+  assert.equal(saved.source, 'ai');
+  assert.equal(saved.highlights.length, 3);
+  store.close();
 });

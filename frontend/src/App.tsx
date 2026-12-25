@@ -41,7 +41,7 @@ export function App({
   const soundEnabled = useAppStore((s) => s.soundEnabled);
   const toggleSound = useAppStore((s) => s.toggleSound);
   const setSnapshot = useAppStore((s) => s.setSnapshot);
-  const applyBall = useAppStore((s) => s.applyBall);
+  const hydrateHistory = useAppStore((s) => s.hydrateHistory);
   const applyCommentary = useAppStore((s) => s.applyCommentary);
   const [moreOpen, setMoreOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
@@ -81,7 +81,7 @@ export function App({
           api.getBallsSince(since),
           api.getCommentary(since),
         ]);
-        for (const b of ballsRes.balls) applyBall(b);
+        hydrateHistory(ballsRes.balls);
         for (const c of comRes.commentary) applyCommentary(c);
       } catch {
         // Offline recovery: hydrate last cached scorecard from IndexedDB with clear stale indicator.
@@ -89,7 +89,7 @@ export function App({
         if (cached) setSnapshot(cached.snapshot, { offline: true });
       }
     })();
-  }, [setSnapshot, applyBall, applyCommentary]);
+  }, [setSnapshot, hydrateHistory, applyCommentary]);
 
   useLiveSocket(refreshSnapshot);
 

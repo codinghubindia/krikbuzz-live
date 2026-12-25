@@ -38,9 +38,24 @@ export function formatDeterministicCommentary(ball: Ball): string {
   return `${overBall} ${ball.batter} takes ${ball.runs} run${ball.runs === 1 ? '' : 's'} off ${ball.bowler}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
 }
 
+const INVENTED_DETAIL_RE =
+  /\b(?:maiden|maidens|consecutive|hat[- ]?trick|century|half[- ]?century|fifty|yorker|full\s+toss|bouncer|short\s+ball|slower\s+ball|googly|doosra|length\s+ball|cover\s+drive|straight\s+drive|pull\s+shot|hook\s+shot|sweep|reverse\s+sweep|scoop|upper\s+cut|cut\s+shot|flick|lofted|slip|gully|long[- ]?on|long[- ]?off|mid[- ]?wicket|mid[- ]?on|mid[- ]?off|square\s+leg|fine\s+leg|third\s+man|deep\s+cover)\b/;
+
+/**
+ * Strips any LLM-written score suffix so the server always appends the authoritative score.
+ */
+export function attachAuthoritativeScore(aiText: string, ball: Ball): string {
+  const cleaned = aiText
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[,\s—-]+(?:IND|AUS)\s+\d+\s*\/\s*\d+\.?\s*$/i, '')
+    .replace(/[.!\s]+$/, '');
+  return `${cleaned}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+}
+
 /**
  * Validates that generated commentary only references players involved in this delivery
- * and does not falsely claim a wicket, four, or six.
+ * and does not falsely claim a wicket, wrong run count, or invented delivery/field details.
  */
 export function validateCommentaryFacts(text: string, ball: Ball): boolean {
   const cleaned = text.trim();
@@ -61,30 +76,64 @@ export function validateCommentaryFacts(text: string, ball: Ball): boolean {
     return false;
   }
 
-  // Strip the score (e.g. "158/3") and over notation (e.g. "18.6") before checking digit claims.
+  // Strip the score (e.g. "158/3") and over notation (e.g. "18.6") before checking claims.
   const withoutScoreAndOver = lower
     .replace(/\b\d+\s*\/\s*\d+\b/g, ' ')
     .replace(/\b\d+\.\d+\b/g, ' ');
 
+  // Reject invented pitch/shot/fielding/streak claims not present in ball data.
+  if (INVENTED_DETAIL_RE.test(withoutScoreAndOver)) return false;
+
   if (
     !ball.isWicket &&
-    /\b(?:wicket|caught|bowled|lbw|stumped|run\s+out|hit\s+wicket|dismissed|strikes!|strikes\b)/.test(
+    /\b(?:wicket|wickets|caught|bowled\s+him|bowled\s+out|lbw|stumped|run\s+out|hit\s+wicket|dismissed|departs|gone!|strikes!|strikes\b)/.test(
       withoutScoreAndOver,
     )
   ) {
     return false;
   }
-  if (ball.batterRuns !== 6 && /\b(?:six|sixes|maximum|6\s+runs?)\b/.test(withoutScoreAndOver)) {
+
+  const isSix = ball.batterRuns === 6;
+  const isFour = ball.batterRuns === 4 || (ball.extraType !== null && ball.extras >= 4);
+  const sixRe = /\b(?:six|sixer|sixers|sixed|sixes|maximum|maximums|over\s+the\s+rope|6\s+runs?)\b/;
+  const fourRe = /\b(?:four|fours|boundary|boundaries|4\s+runs?)\b/;
+
+  if (!isSix && sixRe.test(withoutScoreAndOver)) return false;
+  if (!isFour && fourRe.test(withoutScoreAndOver)) return false;
+
+  if (ball.extraType !== 'wide' && /\b(?:wide|wides)\b/.test(withoutScoreAndOver)) return false;
+  if (ball.extraType !== 'noBall' && /\b(?:no[- ]?ball|free\s+hit)\b/.test(withoutScoreAndOver)) return false;
+  if (
+    ball.extraType !== 'bye' &&
+    ball.extraType !== 'legBye' &&
+    /\b(?:bye|byes|leg[- ]?bye|leg[- ]?byes)\b/.test(withoutScoreAndOver)
+  ) {
     return false;
   }
-  const hasBoundaryFour =
-    ball.batterRuns === 4 || (ball.extraType !== null && ball.extras >= 4);
-  if (!hasBoundaryFour && /\b(?:four|fours|boundary|4\s+runs?)\b/.test(withoutScoreAndOver)) {
+
+  if (ball.runs === 0 && /\b(?:single|double|triple|scores?\s+[1-6]|for\s+[1-6]|[1-6]\s+runs?)\b/.test(withoutScoreAndOver)) {
     return false;
   }
-  if (ball.runs === 0 && /\b(?:single|double|triple|scores?\s+[1-6]|for\s+[1-6])\b/.test(withoutScoreAndOver)) {
-    return false;
+
+  // Exact run-count checks for clean legal scoring shots (1, 2, 3, 4, 6).
+  if (ball.extraType === null && !ball.isWicket) {
+    if (ball.runs === 1 && /\b(?:dot|no\s+run|two|double|three|triple|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
+      return false;
+    }
+    if (ball.runs === 2 && /\b(?:dot|no\s+run|single|one\s+run|three|triple|1\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
+      return false;
+    }
+    if (ball.runs === 3 && /\b(?:dot|no\s+run|single|one\s+run|two|double|1\s+runs?|2\s+runs?)\b/.test(withoutScoreAndOver)) {
+      return false;
+    }
+    if (isFour && /\b(?:dot|no\s+run|single|double|triple|1\s+runs?|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
+      return false;
+    }
+    if (isSix && /\b(?:dot|no\s+run|single|double|triple|1\s+runs?|2\s+runs?|3\s+runs?)\b/.test(withoutScoreAndOver)) {
+      return false;
+    }
   }
+
   return true;
 }
 
@@ -105,7 +154,7 @@ function formatEventLabel(ball: Ball): string {
 
 function compactBallFact(ball: Ball): string {
   const ov = `${ball.over - 1}.${ball.isLegal ? ball.ball : Math.max(0, ball.ball - 1)}`;
-  return `seq=${ball.seq} | Over ${ov} | Bowler: ${ball.bowler} | Batter: ${ball.batter} | Event: ${formatEventLabel(ball)} | Score: ${ball.team} ${ball.score.runs}/${ball.score.wickets}`;
+  return `seq=${ball.seq} | ${ov} | ${ball.bowler} to ${ball.batter} | ${formatEventLabel(ball)}`;
 }
 
 export type CommentaryIdleMode = 'skip' | 'batch';
@@ -180,10 +229,10 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary_batch',
         system:
-          'Write one crisp, strictly factual T20 commentary line per delivery (max 20 words each). Always include BOTH the Bowler and Batter names. Copy the exact Event and Score—NEVER invent wickets, sixes, fours, shot directions, or other players. Reply ONLY with a JSON object mapping seq string to line.',
+          'Write one short factual T20 line per delivery (max 12 words each, NO score). Include BOTH bowler and batter names and the exact event only. NEVER invent shot types, ball lengths, field positions, maidens, sixes, fours, or wickets. Reply ONLY with a JSON object mapping seq string to line.',
         prompt: batch.map(compactBallFact).join('\n'),
-        maxTokens: batch.length * 36,
-        temperature: 0.15,
+        maxTokens: batch.length * 24,
+        temperature: 0.1,
         jsonMode: true,
       });
       const parsed = JSON.parse(res.text) as Record<string, string>;
@@ -196,7 +245,7 @@ export class CommentaryService {
         }
         const rec = await this.persistAndPublish(
           ball,
-          valid ? line : formatDeterministicCommentary(ball),
+          valid ? attachAuthoritativeScore(line, ball) : formatDeterministicCommentary(ball),
           valid ? 'ai' : 'fallback',
           valid ? res.provider : 'deterministic',
           valid ? res.model : 'template-v1',
@@ -243,10 +292,10 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary',
         system:
-          'Write ONE punchy, strictly factual T20 commentary sentence (max 20 words). Always include BOTH the Bowler and Batter names. Copy the exact Event and Score—NEVER invent wickets, sixes, fours, shot directions, or other players.',
+          'Write ONE short factual T20 line (max 12 words, NO score). Include BOTH bowler and batter names and the exact event only. NEVER invent shot types, ball lengths, field positions, maidens, sixes, fours, or wickets.',
         prompt: compactBallFact(ball),
-        maxTokens: 45,
-        temperature: 0.15,
+        maxTokens: 28,
+        temperature: 0.1,
       });
       const valid = validateCommentaryFacts(res.text, ball);
       if (!valid) {
@@ -254,7 +303,7 @@ export class CommentaryService {
       }
       return this.persistAndPublish(
         ball,
-        valid ? res.text : formatDeterministicCommentary(ball),
+        valid ? attachAuthoritativeScore(res.text, ball) : formatDeterministicCommentary(ball),
         valid ? 'ai' : 'fallback',
         valid ? res.provider : 'deterministic',
         valid ? res.model : 'template-v1',
