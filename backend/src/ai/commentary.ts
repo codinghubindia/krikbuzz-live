@@ -340,9 +340,9 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary_batch',
         system:
-          'Write one crisp T20 phrasing template per delivery using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}." Reply ONLY with JSON mapping numeric seq key to template.',
+          'Write one crisp T20 phrasing template per delivery using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, spin/swing claims, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}." Reply ONLY with JSON mapping numeric seq key to template.',
         prompt: batch.map(compactBallFact).join('\n'),
-        maxTokens: batch.length * 20,
+        maxTokens: batch.length * 30,
         temperature: 0.2,
         timeoutMs: 12_000,
         jsonMode: true,
@@ -418,7 +418,7 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary',
         system:
-          'Write ONE crisp T20 phrasing template using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}."',
+          'Write ONE crisp T20 phrasing template using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, spin/swing claims, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}."',
         prompt: compactBallFact(ball),
         maxTokens: 24,
         temperature: 0.2,
