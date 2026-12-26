@@ -53,6 +53,7 @@ export interface SimulatorRunnerOptions {
   onError?: (error: unknown) => void;
   onStateChange?: (state: SimulatorState) => void;
   scheduler?: Scheduler;
+  nowFn?: () => number;
 }
 
 /**
@@ -61,8 +62,8 @@ export interface SimulatorRunnerOptions {
  * - demand (optional optimization): runs when viewers exist, finishes active
  *   match, waits configurable grace period before entering idle
  *
- * Uses setTimeout after each tick completes instead of setInterval to prevent
- * overlapping ticks during slow I/O.
+ * Uses deadline-based setTimeout scheduling to compensate for DB/I/O tick time
+ * while guaranteeing zero overlapping ticks.
  */
 export class SimulatorRunner {
   private readonly config: SimulatorConfig;
@@ -72,10 +73,12 @@ export class SimulatorRunner {
   private readonly onError?: (error: unknown) => void;
   private readonly onStateChange?: (state: SimulatorState) => void;
   private readonly scheduler: Scheduler;
+  private readonly nowFn: () => number;
 
   private currentState: SimulatorState = 'stopped';
   private tickTimer: TimerHandle | null = null;
   private graceTimer: TimerHandle | null = null;
+  private nextDueMs = 0;
   private inFlight = false;
   private stopRequested = false;
 
@@ -87,6 +90,7 @@ export class SimulatorRunner {
     this.onError = options.onError;
     this.onStateChange = options.onStateChange;
     this.scheduler = options.scheduler ?? defaultScheduler;
+    this.nowFn = options.nowFn ?? Date.now;
   }
 
   get state(): SimulatorState {
@@ -157,13 +161,13 @@ export class SimulatorRunner {
    * Triggers a manual evaluation of idle/grace transitions if needed.
    * Note: In demand mode, an in-progress match ALWAYS runs to completion first.
    */
-  private scheduleNext() {
+  private scheduleNext(delayMs = this.config.intervalMs) {
     if (this.stopRequested || this.currentState !== 'running') return;
     this.clearTickTimer();
     this.tickTimer = this.scheduler.setTimeout(() => {
       this.tickTimer = null;
       void this.runOnceAndSchedule();
-    }, this.config.intervalMs);
+    }, Math.max(0, Math.round(delayMs)));
   }
 
   private enterGraceOrIdle() {
@@ -189,6 +193,9 @@ export class SimulatorRunner {
   private async runOnceAndSchedule() {
     if (this.stopRequested || this.inFlight || this.currentState !== 'running') return;
     this.inFlight = true;
+    const tickStart = this.nowFn();
+    // Target deadline measured from tick start so DB/Redis latency doesn't push intervals past 3s.
+    this.nextDueMs = tickStart + this.config.intervalMs;
     let ball: Ball | null = null;
     try {
       ball = await this.tickFn();
@@ -209,7 +216,8 @@ export class SimulatorRunner {
       }
     }
 
-    this.scheduleNext();
+    const remaining = Math.max(0, this.nextDueMs - this.nowFn());
+    this.scheduleNext(remaining);
   }
 
   stop() {

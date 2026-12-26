@@ -17,7 +17,9 @@ import {
   attachAuthoritativeScore,
   CommentaryService,
   formatDeterministicCommentary,
+  renderCommentaryTemplate,
   validateCommentaryFacts,
+  validateCommentaryTemplate,
 } from '../src/ai/commentary.ts';
 import { InningsSummaryService, verifyNumericClaims } from '../src/ai/summary.ts';
 import { AiGatewayModerationProvider } from '../src/ai/moderationAdapter.ts';
@@ -225,15 +227,9 @@ test('CommentaryService supports live single-ball mode, idle micro-batching, and
     async generate(req: AiRequest): Promise<AiResponse> {
       aiCalls++;
       if (req.task === 'commentary_batch') {
-        const lines = req.prompt.split('\n').map((l) => {
-          const seq = l.match(/seq=(\d+)/)?.[1] ?? '';
-          const match = l.match(/\|\s*([^|]+?)\s+to\s+([^|]+?)\s*\|/);
-          const bwl = match?.[1]?.trim() ?? '';
-          const btr = match?.[2]?.trim() ?? '';
-          return { seq, bwl, btr };
-        });
+        const lines = req.prompt.split('\n').map((l) => l.match(/seq=(\d+)/)?.[1] ?? '');
         const mapped = Object.fromEntries(
-          lines.map((l) => [l.seq, `${l.bwl} bowls to ${l.btr}, keeping things tight.`]),
+          lines.map((seq) => [seq, '{BOWLER} delivers to {BATTER}, {OUTCOME}.']),
         );
         return {
           text: JSON.stringify(mapped),
@@ -774,5 +770,26 @@ test('Regression: InningsSummaryService parses markdown-fenced JSON cleanly as s
   const saved = await new InningsSummaryService(fencedGw, artifacts).generateAndSave(state.gameId, inn1);
   assert.equal(saved.source, 'ai');
   assert.equal(saved.highlights.length, 3);
+  store.close();
+});
+
+test('Regression: placeholder template guard blocks Faf, full delivery, drives, and unknown tokens', () => {
+  const store = openStore(':memory:');
+  const ball = store.tickOutcome({ bat: 1 }).ball;
+
+  // Exact evaluator failures (seq 4882, 4883, 4884)
+  assert.equal(validateCommentaryTemplate('{BOWLER} bowls to Faf {BATTER}, {OUTCOME}.').ok, false);
+  assert.equal(validateCommentaryTemplate('{BOWLER} bowls a full delivery, {BATTER} drives it for {OUTCOME}.').ok, false);
+  assert.equal(validateCommentaryTemplate('{BOWLER} delivers {PLAYER} to {BATTER}, {OUTCOME}.').ok, false);
+  assert.equal(validateCommentaryTemplate('{BOWLER} bowls to {BATTER}, 6 runs {OUTCOME}.').ok, false);
+  assert.equal(validateCommentaryTemplate('Missing placeholders entirely.').ok, false);
+
+  // Clean neutral template passes and renders authoritative engine values
+  const tpl = '{BOWLER} delivers cleanly to {BATTER}, {OUTCOME}.';
+  assert.equal(validateCommentaryTemplate(tpl).ok, true);
+  assert.equal(
+    renderCommentaryTemplate(tpl, ball),
+    `${ball.bowler} delivers cleanly to ${ball.batter}, 1 run. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`,
+  );
   store.close();
 });

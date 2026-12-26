@@ -201,3 +201,32 @@ test('demand mode stays idle, prevents duplicate timers, finishes match, handles
 
   runner.stop();
 });
+
+test('deadline-based scheduling compensates for slow tick duration without drifting past interval', async () => {
+  let fakeNow = 10_000;
+  const scheduledDelays: number[] = [];
+  const tickImpl = makeTick(7);
+
+  const runner = new SimulatorRunner({
+    config: { mode: 'continuous', intervalMs: 2500, idleGracePeriodMs: 60000 },
+    nowFn: () => fakeNow,
+    scheduler: {
+      setTimeout(_fn, ms) {
+        scheduledDelays.push(ms);
+        return { cancel() {} };
+      },
+    },
+    tick: async () => {
+      // Simulate a 350ms DB + Redis commit
+      fakeNow += 350;
+      return tickImpl();
+    },
+  });
+
+  runner.start();
+  await new Promise((r) => setImmediate(r));
+  runner.stop();
+
+  // Delay must be 2500 - 350 = 2150ms (NOT 2500ms after completion -> zero drift!)
+  assert.deepEqual(scheduledDelays, [2150]);
+});

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { playDeliverySound } from '../lib/sound';
+import { ingestDelivery, mergeHistory } from '../lib/ballSync';
 import type {
   AuthUser,
   BallEvent,
@@ -28,6 +29,8 @@ interface AppState {
   lastUpdatedAt: number | null;
   isStaleOffline: boolean;
   lastAppliedSeq: number;
+  lastContiguousSeq: number;
+  pendingBalls: Record<number, BallEvent>;
   snapshot: MatchSnapshot | null;
   balls: BallEvent[];
   commentary: Record<number, CommentaryItem>;
@@ -45,7 +48,7 @@ interface AppState {
   setConnection: (status: ConnectionStatus) => void;
   setSnapshot: (snapshot: MatchSnapshot, opts?: { offline?: boolean }) => void;
   hydrateHistory: (balls: BallEvent[]) => void;
-  applyBall: (ball: BallEvent) => void;
+  applyBall: (ball: BallEvent) => { since: number; targetSeq: number } | null;
   applyCommentary: (item: CommentaryItem) => void;
   setChatHistory: (messages: ChatMessage[]) => void;
   appendChatMessage: (msg: ChatMessage) => void;
@@ -79,6 +82,8 @@ export const useAppStore = create<AppState>((set) => ({
   lastUpdatedAt: null,
   isStaleOffline: false,
   lastAppliedSeq: 0,
+  lastContiguousSeq: 0,
+  pendingBalls: {},
   snapshot: null,
   balls: [],
   commentary: {},
@@ -119,6 +124,7 @@ export const useAppStore = create<AppState>((set) => ({
   setSnapshot: (snapshot, opts) =>
     set((s) => ({
       snapshot,
+      // Never advance lastContiguousSeq from a scoreboard snapshot — only actual delivered balls advance it!
       lastAppliedSeq: Math.max(s.lastAppliedSeq, snapshot.seq),
       lastUpdatedAt: Date.now(),
       isStaleOffline: !!opts?.offline,
@@ -127,72 +133,97 @@ export const useAppStore = create<AppState>((set) => ({
   hydrateHistory: (incoming) =>
     set((s) => {
       if (!incoming.length) return s;
-      // Merge historical deliveries by seq without firing live toasts/SFX or regressing lastAppliedSeq.
-      const bySeq = new Map<number, BallEvent>();
-      for (const b of s.balls) bySeq.set(b.seq, b);
-      for (const b of incoming) {
-        if (!bySeq.has(b.seq)) bySeq.set(b.seq, b);
-      }
-      const merged = [...bySeq.values()].sort((a, b) => b.seq - a.seq).slice(0, 120);
-      return { balls: merged };
+      const merged = mergeHistory(
+        {
+          lastContiguousSeq: s.lastContiguousSeq,
+          balls: s.balls,
+          pending: s.pendingBalls,
+        },
+        incoming,
+      );
+      return {
+        balls: merged.balls,
+        lastContiguousSeq: merged.lastContiguousSeq,
+        pendingBalls: merged.pending,
+        lastAppliedSeq: Math.max(s.lastAppliedSeq, merged.lastContiguousSeq),
+      };
     }),
 
-  applyBall: (ball) =>
+  applyBall: (ball) => {
+    let gap: { since: number; targetSeq: number } | null = null;
     set((s) => {
-      // Strict client-side deduplication & monotonicity guard.
-      if (ball.seq <= s.lastAppliedSeq) return s;
+      const result = ingestDelivery(
+        {
+          lastContiguousSeq: s.lastContiguousSeq,
+          balls: s.balls,
+          pending: s.pendingBalls,
+        },
+        ball,
+      );
+      gap = result.gap;
 
-      if (s.soundEnabled && s.lastAppliedSeq > 0) {
-        playDeliverySound(ball);
+      if (result.applied.length === 0) {
+        if (result.next.pending === s.pendingBalls) return s;
+        return { pendingBalls: result.next.pending };
       }
 
-      const nextBalls = [ball, ...s.balls.filter((b) => b.seq !== ball.seq)].slice(0, 120);
+      const latest = result.applied[result.applied.length - 1];
+      if (s.soundEnabled && s.lastContiguousSeq > 0) {
+        playDeliverySound(latest);
+      }
+
       let nextToasts = s.toasts;
-      if (ball.isWicket) {
-        nextToasts = [
-          ...s.toasts.filter((t) => t.id !== ball.seq),
-          {
-            id: ball.seq,
-            kind: 'wicket' as const,
-            label: `WICKET! ${ball.dismissed ?? ''} (${ball.wicket ?? 'out'})`,
-          },
-        ].slice(-3);
-      } else if (ball.batterRuns === 6) {
-        nextToasts = [
-          ...s.toasts.filter((t) => t.id !== ball.seq),
-          { id: ball.seq, kind: 'six' as const, label: `SIX! ${ball.batter}` },
-        ].slice(-3);
-      } else if (ball.batterRuns === 4) {
-        nextToasts = [
-          ...s.toasts.filter((t) => t.id !== ball.seq),
-          { id: ball.seq, kind: 'four' as const, label: `FOUR! ${ball.batter}` },
-        ].slice(-3);
+      for (const b of result.applied) {
+        if (b.isWicket) {
+          nextToasts = [
+            ...nextToasts.filter((t) => t.id !== b.seq),
+            {
+              id: b.seq,
+              kind: 'wicket' as const,
+              label: `WICKET! ${b.dismissed ?? ''} (${b.wicket ?? 'out'})`,
+            },
+          ].slice(-3);
+        } else if (b.batterRuns === 6) {
+          nextToasts = [
+            ...nextToasts.filter((t) => t.id !== b.seq),
+            { id: b.seq, kind: 'six' as const, label: `SIX! ${b.batter}` },
+          ].slice(-3);
+        } else if (b.batterRuns === 4) {
+          nextToasts = [
+            ...nextToasts.filter((t) => t.id !== b.seq),
+            { id: b.seq, kind: 'four' as const, label: `FOUR! ${b.batter}` },
+          ].slice(-3);
+        }
       }
 
-      const lockedOverKey = `${ball.gameId}:${ball.innings}:${ball.over}`;
+      const lockedOverKey = `${latest.gameId}:${latest.innings}:${latest.over}`;
       const nextSnapshot = s.snapshot
         ? {
             ...s.snapshot,
-            gameId: ball.gameId,
-            seq: ball.seq,
-            innings: ball.innings,
-            team: ball.team,
-            score: ball.score,
-            result: ball.result,
-            inningsComplete: ball.inningsComplete,
+            gameId: latest.gameId,
+            seq: latest.seq,
+            innings: latest.innings,
+            team: latest.team,
+            score: latest.score,
+            result: latest.result,
+            inningsComplete: latest.inningsComplete,
           }
         : null;
 
       return {
-        lastAppliedSeq: ball.seq,
+        lastContiguousSeq: result.next.lastContiguousSeq,
+        lastAppliedSeq: Math.max(s.lastAppliedSeq, result.next.lastContiguousSeq),
         lastUpdatedAt: Date.now(),
         isStaleOffline: false,
-        balls: nextBalls,
+        balls: result.next.balls,
+        pendingBalls: result.next.pending,
         toasts: nextToasts,
         lockedOverKey,
         snapshot: nextSnapshot,
       };
-    }),
+    });
+    return gap;
+  },
 
   applyCommentary: (item) =>
     set((s) => ({

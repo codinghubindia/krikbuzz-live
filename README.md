@@ -4,7 +4,7 @@ Real-time, mobile-first, AI-powered T20 cricket match centre built for **AccioJo
 
 - **Live deployment:** https://krikbuzz-live.indonesiacentral.cloudapp.azure.com
 - **Demo match ID:** `demo` (constant public ID; internal `gameId` increments across continuous looping T20 matches)
-- **Delivery cadence:** `BALL_INTERVAL_MS=2700` (continuous loop forever, global monotonic `seq`)
+- **Delivery cadence:** `BALL_INTERVAL_MS=2500` (deadline-scheduled continuous loop forever, global monotonic `seq`)
 - **Architecture:** Node.js 24 LTS · TypeScript · Express 5 · Native `ws` · PostgreSQL 17 · Drizzle ORM · Redis 7 · BullMQ · Argon2id · JWT (`jose`) · Zod · Web Push · React 19 · Vite 6 · Tailwind v4 · Zustand · TanStack Query · Recharts · Framer Motion · Caddy 2 · Docker Compose
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guarantees, and trade-offs.
@@ -18,7 +18,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guara
 | Continuous T20 simulator (`demo`, 2.7s cadence, Super Overs, MCC rules) | **Live** | Seeded RNG, integer `legal_balls`, 25k-ball fuzz test |
 | Live scoreboard & ball-by-ball feed | **Live** | Anime stadium UI, dynamic phase sky moods, score-roll digits, momentum estimate |
 | Real-time WebSocket hub + gapless reconnect | **Live** | 2 stateless APIs, Redis Pub/Sub, PG outbox + watchdog, `REPLAYING → CATCHING_UP → LIVE` |
-| AI commentary & innings summaries | **Live** | Cloudflare Workers AI (`@cf/ibm-granite/granite-4.0-h-micro`), BullMQ `ai-worker`, grounded prompt + validator, Groq/Gemini failover |
+| AI commentary & innings summaries | **Live** | Cloudflare Workers AI (`@cf/ibm-granite/granite-4.0-h-micro`), BullMQ `ai-worker`, `AI_IDLE_MODE=batch`, placeholder template guard (`{BOWLER}`/`{BATTER}`/`{OUTCOME}`) + Groq/Gemini failover |
 | Over predictions (`0-5` / `6-10` / `11+`, 10/3/0 scoring) | **Live** | Atomic wide/no-ball locking, void incomplete overs, live tracking meter |
 | Live leaderboard & podium | **Live** | Real-time WS updates, streaks, accuracy, top-3 podium |
 | Moderated fan chat | **Live** | Redis Lua `5 msgs / 10s` (`429`), English + Hinglish + fail-closed (`422`/`503`) |
@@ -91,7 +91,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the **Azure for Students \$0 ou
 
 ```sh
 cd backend
-npm test                                                           # 52/52 automated tests PASS
+npm test                                                           # 58/58 automated tests PASS
 npm run probe:live -- --url https://krikbuzz-live.indonesiacentral.cloudapp.azure.com --clients 60 --rounds 5
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 5
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 7 --storm

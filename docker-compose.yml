@@ -107,7 +107,7 @@ services:
       <<: *api_env
       INSTANCE_ID: sim-1
       SIMULATION_MODE: ${SIMULATION_MODE:-continuous}
-      BALL_INTERVAL_MS: ${BALL_INTERVAL_MS:-2700}
+      BALL_INTERVAL_MS: ${BALL_INTERVAL_MS:-2500}
       IDLE_GRACE_PERIOD_MS: ${IDLE_GRACE_PERIOD_MS:-60000}
     depends_on:
       postgres:

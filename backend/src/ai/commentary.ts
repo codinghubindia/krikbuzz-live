@@ -162,9 +162,201 @@ function formatEventLabel(ball: Ball): string {
   return `${ball.runs} run${ball.runs === 1 ? '' : 's'}`;
 }
 
+const ALLOWED_TEMPLATE_WORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'as',
+  'at',
+  'ball',
+  'bowls',
+  'by',
+  'cleanly',
+  'calmly',
+  'collects',
+  'coming',
+  'continues',
+  'deals',
+  'delivers',
+  'delivery',
+  'done',
+  'down',
+  'each',
+  'easy',
+  'effort',
+  'end',
+  'faces',
+  'finds',
+  'fire',
+  'for',
+  'from',
+  'gets',
+  'gives',
+  'goes',
+  'good',
+  'great',
+  'guides',
+  'handles',
+  'has',
+  'here',
+  'hits',
+  'in',
+  'into',
+  'is',
+  'it',
+  'just',
+  'keeps',
+  'live',
+  'looks',
+  'makes',
+  'marks',
+  'match',
+  'meets',
+  'moment',
+  'moves',
+  'neatly',
+  'next',
+  'nice',
+  'now',
+  'of',
+  'off',
+  'on',
+  'one',
+  'opens',
+  'over',
+  'phase',
+  'picks',
+  'places',
+  'plays',
+  'presses',
+  'pushes',
+  'puts',
+  'quick',
+  'quietly',
+  'registers',
+  'result',
+  'right',
+  'rotates',
+  'run',
+  'sends',
+  'serves',
+  'sharp',
+  'smart',
+  'smoothly',
+  'solid',
+  'some',
+  'steady',
+  'stays',
+  'strikes',
+  'takes',
+  'the',
+  'that',
+  'there',
+  'this',
+  'through',
+  'tidy',
+  'tight',
+  'to',
+  'turns',
+  'up',
+  'uses',
+  'watchful',
+  'well',
+  'what',
+  'with',
+  'works',
+]);
+
+/**
+ * Authoritative outcome phrase generated strictly by the cricket engine (never by AI).
+ */
+export function authoritativeOutcomeText(ball: Ball): string {
+  if (ball.isWicket) {
+    const how = ball.wicket === 'runOut' ? 'run out' : `${ball.wicket}`;
+    return `WICKET! ${ball.dismissed} is ${how}`;
+  }
+  if (ball.extraType === 'wide') return `WIDE +${ball.runs}`;
+  if (ball.extraType === 'noBall') return `NO-BALL +${ball.runs}, free hit next`;
+  if (ball.extraType === 'bye') return `${ball.runs} bye${ball.runs === 1 ? '' : 's'}`;
+  if (ball.extraType === 'legBye') return `${ball.runs} leg bye${ball.runs === 1 ? '' : 's'}`;
+  if (ball.batterRuns === 6) return 'SIX';
+  if (ball.batterRuns === 4) return 'FOUR';
+  if (ball.runs === 0) return 'a dot ball';
+  return `${ball.runs} run${ball.runs === 1 ? '' : 's'}`;
+}
+
+/**
+ * Strictly validates an AI-generated placeholder template BEFORE substitution.
+ * Requires {BOWLER}, {BATTER}, and {OUTCOME} only, and allows ONLY neutral glue words
+ * (zero proper nouns, zero digits, zero shot/length/field/outcome words).
+ */
+export function validateCommentaryTemplate(
+  template: string,
+): { ok: boolean; reason?: string } {
+  const cleaned = template.trim();
+  if (cleaned.length < 18 || cleaned.length > 140) {
+    return { ok: false, reason: `template_len(${cleaned.length})` };
+  }
+  if (!cleaned.includes('{BOWLER}') || !cleaned.includes('{BATTER}') || !cleaned.includes('{OUTCOME}')) {
+    return { ok: false, reason: 'missing_placeholder' };
+  }
+  // Reject any unknown placeholder tokens.
+  const allTokens = cleaned.match(/\{[^}]*\}/g) ?? [];
+  for (const tok of allTokens) {
+    if (tok !== '{BOWLER}' && tok !== '{BATTER}' && tok !== '{OUTCOME}') {
+      return { ok: false, reason: `unknown_token(${tok})` };
+    }
+  }
+  // Strip the 3 allowed placeholders and verify EVERY remaining word is in the neutral allowlist.
+  const remainder = cleaned
+    .replaceAll('{BOWLER}', ' ')
+    .replaceAll('{BATTER}', ' ')
+    .replaceAll('{OUTCOME}', ' ');
+  if (/\d/.test(remainder)) return { ok: false, reason: 'contains_digit' };
+
+  const words = remainder
+    .replace(/[.,!?;:—\-–'"()]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length > 10) return { ok: false, reason: `too_many_words(${words.length})` };
+
+  for (const w of words) {
+    if (!ALLOWED_TEMPLATE_WORDS.has(w.toLowerCase())) {
+      return { ok: false, reason: `disallowed_word(${w})` };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Substitutes authoritative bowler, batter, outcome, and score into a verified AI template.
+ */
+export function renderCommentaryTemplate(template: string, ball: Ball): string {
+  const filled = template
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replaceAll('{BOWLER}', ball.bowler)
+    .replaceAll('{BATTER}', ball.batter)
+    .replaceAll('{OUTCOME}', authoritativeOutcomeText(ball))
+    .replace(/[.!\s]+$/, '');
+  return `${filled}. ${ball.team} ${ball.score.runs}/${ball.score.wickets}.`;
+}
+
 function compactBallFact(ball: Ball): string {
   const ov = `${ball.over - 1}.${ball.isLegal ? ball.ball : Math.max(0, ball.ball - 1)}`;
-  return `seq=${ball.seq} | ${ov} | ${ball.bowler} to ${ball.batter} | ${formatEventLabel(ball)}`;
+  const tone = ball.isWicket
+    ? 'wicket'
+    : ball.batterRuns === 6
+      ? 'six'
+      : ball.batterRuns === 4
+        ? 'four'
+        : ball.extraType
+          ? ball.extraType
+          : ball.runs === 0
+            ? 'dot'
+            : 'runs';
+  return `seq=${ball.seq} | ${ov} | ${tone}`;
 }
 
 export type CommentaryIdleMode = 'skip' | 'batch';
@@ -239,10 +431,10 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary_batch',
         system:
-          'Write one crisp factual T20 line per delivery (max 12 words each, NO score). Include BOTH bowler and batter names and exact event only. Avoid shot names, ball lengths, field positions, maidens, or invented extras. Reply ONLY with a JSON object mapping each numeric seq key (e.g. {"4693": "..."}) to its line.',
+          'Write one crisp energetic T20 phrasing template per delivery using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME}. Max 8 extra words. Do NOT write player names, numbers, shots, ball lengths, field positions, or outcomes. Example: "{BOWLER} delivers to {BATTER}, {OUTCOME}." Reply ONLY with JSON mapping numeric seq key to template.',
         prompt: batch.map(compactBallFact).join('\n'),
-        maxTokens: batch.length * 24,
-        temperature: 0.1,
+        maxTokens: batch.length * 20,
+        temperature: 0.25,
         timeoutMs: 12_000,
         jsonMode: true,
       });
@@ -262,15 +454,15 @@ export class CommentaryService {
           parsed[`seq_${keyStr}`] ??
           entries.find(([k]) => k.replace(/\D+/g, '') === keyStr)?.[1];
         const line = typeof rawVal === 'string' ? rawVal.trim() : '';
-        const check = checkCommentaryFacts(line, ball);
+        const check = validateCommentaryTemplate(line);
         if (!check.ok) {
           console.warn(
-            `[commentary] batch rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(line.slice(0, 70))}`,
+            `[commentary] batch template rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(line.slice(0, 70))}`,
           );
         }
         const rec = await this.persistAndPublish(
           ball,
-          check.ok ? attachAuthoritativeScore(line, ball) : formatDeterministicCommentary(ball),
+          check.ok ? renderCommentaryTemplate(line, ball) : formatDeterministicCommentary(ball),
           check.ok ? 'ai' : 'fallback',
           check.ok ? res.provider : 'deterministic',
           check.ok ? res.model : 'template-v1',
@@ -317,20 +509,20 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary',
         system:
-          'Write ONE short factual T20 line (max 12 words, NO score). Include BOTH bowler and batter names and the exact event only. NEVER invent shot types, ball lengths, field positions, maidens, sixes, fours, or wickets.',
+          'Write ONE crisp energetic T20 phrasing template using ONLY {BOWLER}, {BATTER}, and {OUTCOME}. Max 8 extra words. Do NOT write player names, numbers, shots, ball lengths, field positions, or outcomes. Example: "{BOWLER} delivers to {BATTER}, {OUTCOME}."',
         prompt: compactBallFact(ball),
-        maxTokens: 28,
-        temperature: 0.1,
+        maxTokens: 24,
+        temperature: 0.25,
       });
-      const check = checkCommentaryFacts(res.text, ball);
+      const check = validateCommentaryTemplate(res.text);
       if (!check.ok) {
         console.warn(
-          `[commentary] single rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(res.text.slice(0, 70))}`,
+          `[commentary] single template rejected seq=${ball.seq} reason=${check.reason} text=${JSON.stringify(res.text.slice(0, 70))}`,
         );
       }
       return this.persistAndPublish(
         ball,
-        check.ok ? attachAuthoritativeScore(res.text, ball) : formatDeterministicCommentary(ball),
+        check.ok ? renderCommentaryTemplate(res.text, ball) : formatDeterministicCommentary(ball),
         check.ok ? 'ai' : 'fallback',
         check.ok ? res.provider : 'deterministic',
         check.ok ? res.model : 'template-v1',

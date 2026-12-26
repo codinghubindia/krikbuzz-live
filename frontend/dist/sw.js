@@ -1,6 +1,6 @@
-const CACHE_NAME = 'krikbuzz-shell-23a509d0e5';
+const CACHE_NAME = 'krikbuzz-shell-163cd7086b';
 // Replaced at production build time by vite.config.ts with every hashed JS/CSS/media asset.
-const APP_SHELL = ["/","/assets/charts-GxMv-_6c.js","/assets/index-BFwACm7O.js","/assets/index-Betsies3.css","/assets/motion-Bf5moTus.js","/assets/query-DvdRqbBn.js","/assets/stadium-anime.jpg","/icon.svg","/index.html","/manifest.webmanifest"];
+const APP_SHELL = ["/","/assets/charts-GxMv-_6c.js","/assets/index-B2fOX8oe.js","/assets/index-Cfm--_2x.css","/assets/motion-Bf5moTus.js","/assets/query-DvdRqbBn.js","/assets/stadium-anime.jpg","/icon.svg","/index.html","/manifest.webmanifest"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

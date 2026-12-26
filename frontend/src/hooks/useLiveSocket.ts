@@ -4,29 +4,47 @@ import { useAppStore } from '../store/useAppStore';
 import type { BallEvent, ChatMessage, CommentaryItem, LeaderboardEntry } from '../types';
 
 /**
- * Connects to native /ws?matchId=demo&since=<lastAppliedSeq> with:
+ * Connects to native /ws?matchId=demo&since=<lastContiguousSeq> AFTER initial history hydration:
  * - Exponential backoff + full jitter on disconnect
- * - Strict client-side deduplication by seq
+ * - Strict client-side contiguous seq tracking + out-of-order buffer + HTTP gap backfill
  * - Refreshing full snapshot on ball boundaries for accurate scorecards/charts
  * - Client-measured delivery latency reporting (honest telemetry)
  */
-export function useLiveSocket(onSnapshotRefresh: () => void) {
+export function useLiveSocket(onSnapshotRefresh: () => void, enabled = true) {
   const refreshRef = useRef(onSnapshotRefresh);
   refreshRef.current = onSnapshotRefresh;
 
   useEffect(() => {
+    if (!enabled) return;
+
     let ws: WebSocket | null = null;
     let retryTimer: number | null = null;
     let attempt = 0;
     let disposed = false;
     let lastRefreshAt = 0;
     let latencyCounter = 0;
+    let gapFillInFlight = false;
 
     function buildWsUrl() {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const since = useAppStore.getState().lastAppliedSeq;
+      const since = useAppStore.getState().lastContiguousSeq;
       const sinceParam = since > 0 ? `&since=${since}` : '';
       return `${protocol}//${window.location.host}/ws?matchId=demo${sinceParam}`;
+    }
+
+    function backfillGap(since: number) {
+      if (gapFillInFlight || disposed) return;
+      gapFillInFlight = true;
+      void api
+        .getBallsSince(since)
+        .then((res) => {
+          if (disposed || !res.balls.length) return;
+          useAppStore.getState().hydrateHistory(res.balls);
+        })
+        .catch(() => {})
+        .finally(() => {
+          gapFillInFlight = false;
+        });
     }
 
     function connect() {
@@ -59,7 +77,8 @@ export function useLiveSocket(onSnapshotRefresh: () => void) {
 
         if (msg.type === 'ball') {
           const ball = msg as unknown as BallEvent;
-          store.applyBall(ball);
+          const gap = store.applyBall(ball);
+          if (gap) backfillGap(gap.since);
 
           // Sample real client-measured latency every 5th live delivery.
           if (ball.timestamp && ++latencyCounter % 5 === 0) {
@@ -141,5 +160,5 @@ export function useLiveSocket(onSnapshotRefresh: () => void) {
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, []);
+  }, [enabled]);
 }

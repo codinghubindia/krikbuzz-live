@@ -53,7 +53,7 @@ export function ScoreHeader() {
               ({snapshot.score.overs})
             </span>
             {isStaleOffline && (
-              <span className="hidden md:inline border border-[var(--accent-gold)] px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--accent-gold)]">
+              <span className="border border-[var(--accent-gold)] px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--accent-gold)] rounded-sm">
                 Cached
               </span>
             )}
@@ -61,6 +61,11 @@ export function ScoreHeader() {
         )}
 
         <div className="flex shrink-0 items-center gap-2.5 sm:gap-4">
+          {isStaleOffline && tab === 'live' && (
+            <span className="sm:hidden border border-[var(--accent-gold)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--accent-gold)] rounded-sm">
+              Cached
+            </span>
+          )}
           <span
             className={`inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] ${statusMeta.text}`}
             role="status"

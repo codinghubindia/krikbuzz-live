@@ -48,6 +48,7 @@ export function App({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [companionMode, setCompanionMode] = useState<CompanionMode>('chat');
+  const [historyReady, setHistoryReady] = useState(false);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -87,11 +88,13 @@ export function App({
         // Offline recovery: hydrate last cached scorecard from IndexedDB with clear stale indicator.
         const cached = await loadScorecardOffline('demo');
         if (cached) setSnapshot(cached.snapshot, { offline: true });
+      } finally {
+        setHistoryReady(true);
       }
     })();
   }, [setSnapshot, hydrateHistory, applyCommentary]);
 
-  useLiveSocket(refreshSnapshot);
+  useLiveSocket(refreshSnapshot, historyReady);
 
   const navItems: Array<{ id: TabId; label: string }> = [
     { id: 'live', label: 'Live' },
