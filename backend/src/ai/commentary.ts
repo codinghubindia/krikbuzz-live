@@ -163,108 +163,28 @@ function formatEventLabel(ball: Ball): string {
 }
 
 const ALLOWED_TEMPLATE_WORDS = new Set([
-  'a',
-  'an',
-  'and',
-  'as',
-  'at',
-  'ball',
-  'bowls',
-  'by',
-  'cleanly',
-  'calmly',
-  'collects',
-  'coming',
-  'continues',
-  'deals',
-  'delivers',
-  'delivery',
-  'done',
-  'down',
-  'each',
-  'easy',
-  'effort',
-  'end',
-  'faces',
-  'finds',
-  'fire',
-  'for',
-  'from',
-  'gets',
-  'gives',
-  'goes',
-  'good',
-  'great',
-  'guides',
-  'handles',
-  'has',
-  'here',
-  'hits',
-  'in',
-  'into',
-  'is',
-  'it',
-  'just',
-  'keeps',
-  'live',
-  'looks',
-  'makes',
-  'marks',
-  'match',
-  'meets',
-  'moment',
-  'moves',
-  'neatly',
-  'next',
-  'nice',
-  'now',
-  'of',
-  'off',
-  'on',
-  'one',
-  'opens',
-  'over',
-  'phase',
-  'picks',
-  'places',
-  'plays',
-  'presses',
-  'pushes',
-  'puts',
-  'quick',
-  'quietly',
-  'registers',
-  'result',
-  'right',
-  'rotates',
-  'run',
-  'sends',
-  'serves',
-  'sharp',
-  'smart',
-  'smoothly',
-  'solid',
-  'some',
-  'steady',
-  'stays',
-  'strikes',
-  'takes',
-  'the',
-  'that',
-  'there',
-  'this',
-  'through',
-  'tidy',
-  'tight',
-  'to',
-  'turns',
-  'up',
-  'uses',
-  'watchful',
-  'well',
-  'what',
-  'with',
-  'works',
+  'a', 'an', 'and', 'as', 'at', 'again', 'another', 'all', 'after', 'before', 'into', 'for', 'from',
+  'in', 'of', 'off', 'on', 'over', 'to', 'with', 'by', 'up', 'down', 'away', 'back', 'through',
+  'here', 'now', 'there', 'this', 'that', 'then', 'it', 'is', 'are', 'gets', 'gives', 'goes', 'has',
+  'keeps', 'makes', 'takes', 'moves', 'turns', 'plays', 'faces', 'meets', 'handles', 'watches',
+  'answers', 'responds', 'collects', 'picks', 'rotates', 'claims', 'earns', 'secures', 'adds', 'posts',
+  'logs', 'marks', 'registers', 'opens', 'closes', 'continues', 'builds', 'completes', 'finishes',
+  'wraps', 'starts', 'brings', 'sends', 'delivers', 'bowls', 'releases', 'unleashes', 'fires',
+  'charges', 'targets', 'tests', 'probes', 'challenges', 'pressures', 'presses', 'holds', 'contains',
+  'restricts', 'checks', 'controls', 'commands', 'keeps', 'steers', 'guides', 'works', 'places',
+  'finds', 'uses', 'shows', 'creates', 'forces', 'keeps', 'stays', 'remains', 'looks', 'seems',
+  'lines', 'serves', 'offers', 'sizzles', 'zips', 'whips', 'darts', 'steps', 'rushes', 'lands',
+  'follows', 'tracks', 'seals', 'caps', 'ball', 'delivery', 'over', 'end', 'phase', 'spell',
+  'battle', 'duel', 'contest', 'match', 'game', 'moment', 'action', 'tempo', 'rhythm', 'pace',
+  'pressure', 'drama', 'tension', 'energy', 'intent', 'focus', 'poise', 'class', 'skill', 'craft',
+  'style', 'grace', 'nerve', 'grit', 'timing', 'balance', 'control', 'discipline', 'patience',
+  'command', 'precision', 'effort', 'result', 'outcome', 'reply', 'response', 'calm', 'calmly',
+  'clean', 'cleanly', 'cool', 'crisp', 'easy', 'fine', 'firm', 'fresh', 'good', 'great', 'keen',
+  'key', 'live', 'lively', 'neatly', 'nice', 'patient', 'quick', 'quiet', 'quietly', 'ready',
+  'sharp', 'slick', 'smart', 'smooth', 'smoothly', 'solid', 'steady', 'stern', 'strong', 'superb',
+  'sweet', 'tidy', 'tight', 'tough', 'vital', 'watchful', 'well', 'bold', 'brave', 'vivid',
+  'classic', 'clinical', 'composed', 'confident', 'crucial', 'electric', 'fiery', 'brilliant',
+  'intense', 'fiery', 'the', 'what', 'such', 'very', 'so', 'more', 'some', 'one', 'right',
 ]);
 
 /**
@@ -345,18 +265,7 @@ export function renderCommentaryTemplate(template: string, ball: Ball): string {
 
 function compactBallFact(ball: Ball): string {
   const ov = `${ball.over - 1}.${ball.isLegal ? ball.ball : Math.max(0, ball.ball - 1)}`;
-  const tone = ball.isWicket
-    ? 'wicket'
-    : ball.batterRuns === 6
-      ? 'six'
-      : ball.batterRuns === 4
-        ? 'four'
-        : ball.extraType
-          ? ball.extraType
-          : ball.runs === 0
-            ? 'dot'
-            : 'runs';
-  return `seq=${ball.seq} | ${ov} | ${tone}`;
+  return `seq=${ball.seq} | ${ov}`;
 }
 
 export type CommentaryIdleMode = 'skip' | 'batch';
@@ -431,10 +340,10 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary_batch',
         system:
-          'Write one crisp energetic T20 phrasing template per delivery using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME}. Max 8 extra words. Do NOT write player names, numbers, shots, ball lengths, field positions, or outcomes. Example: "{BOWLER} delivers to {BATTER}, {OUTCOME}." Reply ONLY with JSON mapping numeric seq key to template.',
+          'Write one crisp T20 phrasing template per delivery using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}." Reply ONLY with JSON mapping numeric seq key to template.',
         prompt: batch.map(compactBallFact).join('\n'),
         maxTokens: batch.length * 20,
-        temperature: 0.25,
+        temperature: 0.2,
         timeoutMs: 12_000,
         jsonMode: true,
       });
@@ -509,10 +418,10 @@ export class CommentaryService {
       const res = await this.gateway.generate({
         task: 'commentary',
         system:
-          'Write ONE crisp energetic T20 phrasing template using ONLY {BOWLER}, {BATTER}, and {OUTCOME}. Max 8 extra words. Do NOT write player names, numbers, shots, ball lengths, field positions, or outcomes. Example: "{BOWLER} delivers to {BATTER}, {OUTCOME}."',
+          'Write ONE crisp T20 phrasing template using ONLY the exact placeholders {BOWLER}, {BATTER}, and {OUTCOME} (never {RUNS}). Max 6 extra words. No player names, numbers, shots, lengths, field positions, or outcomes. Examples: "{BOWLER} unleashes to {BATTER}, {OUTCOME}." or "{BOWLER} tests {BATTER} — {OUTCOME}."',
         prompt: compactBallFact(ball),
         maxTokens: 24,
-        temperature: 0.25,
+        temperature: 0.2,
       });
       const check = validateCommentaryTemplate(res.text);
       if (!check.ok) {
