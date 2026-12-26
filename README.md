@@ -15,9 +15,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guara
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Continuous T20 simulator (`demo`, 2.7s cadence, Super Overs, MCC rules) | **Live** | Seeded RNG, integer `legal_balls`, 25k-ball fuzz test |
+| Continuous T20 simulator (`demo`, 2.5s deadline cadence, Super Overs, MCC rules) | **Live** | Seeded RNG, integer `legal_balls`, deadline scheduling, 25k-ball fuzz test |
 | Live scoreboard & ball-by-ball feed | **Live** | Anime stadium UI, dynamic phase sky moods, score-roll digits, momentum estimate |
-| Real-time WebSocket hub + gapless reconnect | **Live** | 2 stateless APIs, Redis Pub/Sub, PG outbox + watchdog, `REPLAYING → CATCHING_UP → LIVE` |
+| Real-time WebSocket hub + gapless reconnect | **Live** | 2 stateless APIs, Redis Pub/Sub, PG outbox + watchdog, `REPLAYING → CATCHING_UP → LIVE`, separate frontend `lastContiguousSeq` + gap-fill |
 | AI commentary & innings summaries | **Live** | Cloudflare Workers AI (`@cf/ibm-granite/granite-4.0-h-micro`), BullMQ `ai-worker`, `AI_IDLE_MODE=batch`, placeholder template guard (`{BOWLER}`/`{BATTER}`/`{OUTCOME}`) + Groq/Gemini failover |
 | Over predictions (`0-5` / `6-10` / `11+`, 10/3/0 scoring) | **Live** | Atomic wide/no-ball locking, void incomplete overs, live tracking meter |
 | Live leaderboard & podium | **Live** | Real-time WS updates, streaks, accuracy, top-3 podium |
@@ -25,7 +25,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guara
 | Ask the Match (grounded Q&A + typo/AI fallback) | **Live** | 3-tier funnel: 17 deterministic intents (`0` neurons) → slang/OSA typo normalizer → compact grounded AI fallback (15s cache, shared Redis `9,500`-neuron cap) |
 | Auth & RBAC (Argon2id + JWT) | **Live** | Server-side `fan`/`admin`, env-only admin provisioning, rejects client `role` |
 | Desktop fixed `Chat · Ask` rail + mobile bottom sheet | **Live** | Shared Zustand state, independent scrolling |
-| Extras: SFX, Share Poster PNG, `Ctrl+K`, PWA offline cache, Voice Ask | **Live** | Opt-in Web Audio, client-side Canvas PNG, IndexedDB cache |
+| Extras: SFX, Share Poster PNG, `Ctrl+K`, Offline PWA, Voice Ask | **Live** | Opt-in Web Audio, Canvas PNG, IndexedDB + build-time precached `sw.js`, mobile `Cached` badge |
 | Web Push wicket alerts | **Live** | VAPID-signed, deduplicated per `seq`, auto-cleans expired endpoints (triggered by `simulator` & `/simulate` when `VAPID_*` keys are set) |
 
 ---
@@ -82,7 +82,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the **Azure for Students \$0 ou
 | `POST` | `/api/matches/:id/predictions` | Bearer JWT (`0-5`, `6-10`, `11+`; locks on delivery 1) |
 | `GET` | `/api/matches/:id/leaderboard` | Public (optional Bearer JWT adds `me`) |
 | `POST` | `/api/matches/:id/chat` | Bearer JWT (Redis `5/10s` → `429`, moderation → `422`/`503`) |
-| `POST` | `/api/matches/:id/ask` | Bearer JWT (grounded deterministic stats) |
+| `POST` | `/api/matches/:id/ask` | Bearer JWT (3-tier funnel: 17 intents → typo normalizer → grounded AI) |
 | `POST` | `/api/matches/:id/simulate` | Bearer JWT (`admin` only) |
 
 ---
@@ -92,7 +92,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the **Azure for Students \$0 ou
 ```sh
 cd backend
 npm test                                                           # 58/58 automated tests PASS
-npm run probe:live -- --url https://krikbuzz-live.indonesiacentral.cloudapp.azure.com --clients 60 --rounds 5
+npm run probe:live -- --url https://krikbuzz-live.indonesiacentral.cloudapp.azure.com --clients 65 --rounds 6
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 5
 npm run probe:live -- --url http://127.0.0.1 --clients 60 --rounds 7 --storm
 npm run probe:live -- --url http://127.0.0.1 --clients 250 --rounds 5
@@ -100,7 +100,8 @@ npm run load:mixed -- --url http://127.0.0.1 --ws 100 --http 15 --duration 20
 ```
 
 **Measured on live public Azure HTTPS/WSS (`https://krikbuzz-live.indonesiacentral.cloudapp.azure.com`):**
-- **60 live clients (India ↔ Indonesia):** `300/300` delivered, `0` dup / `0` gap, **`1 ms` spread** across all 60 clients on steady-state balls (`seq 189–190`).
+- **65 live clients (India ↔ Indonesia):** `390/390` delivered, `0` dup / `0` gap; live balls (`seq 35586–35590`) arrived in **`261–327 ms`** (`6–21 ms` spread across all 65 clients; `seq 35585` replayed cleanly via `?since=35584`).
+- **Simulator cadence (last `99` balls at `game #148`, `seq #35,583`):** `min 2,317 ms`, **`median 2,501 ms`**, **`p95 2,504 ms`**, **`max 2,684 ms`**, **`0` over 3s**.
 
 **Measured on live 7-container Docker Compose (`http://127.0.0.1`, Caddy → `api-1`/`api-2` → Redis 7 → PG 17):**
 - **60 live clients:** `300/300` delivered, `0` dup / `0` gap, `avg 21.3 ms`, `p95 27 ms`, `max 28 ms` (`60/60 PASS`).

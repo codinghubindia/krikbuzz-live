@@ -36,7 +36,7 @@ flowchart TB
     API2 <--> Redis
     Worker <--> Redis
     Worker --> PG
-    Worker -->|"Active viewers only"| AI
+    Worker -->|"Live single / idle 6-ball batch"| AI
     API1 -->|"Chat moderation (fail-closed)"| AI
     API2 -->|"Chat moderation (fail-closed)"| AI
 ```
@@ -60,14 +60,18 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Tick["Simulator tick<br/>(every 2.7s)"] --> DB[("PG 17 Commit<br/>(delivery + outbox)")]
+    Tick["Simulator tick<br/>(2.5s deadline-scheduled)"] --> DB[("PG 17 Commit<br/>(delivery + outbox)")]
     DB --> Pub["Redis Pub/Sub"]
-    Pub --> WS["Connected Fans<br/>(&lt; 40 ms local)"]
+    Pub --> WS["Connected Fans<br/>(261-327 ms Azure / &lt; 40 ms local)"]
     Tick --> Q["BullMQ Queue<br/>(ai-commentary)"]
-    Q --> Check{"Active WS viewer<br/>or 60s REST warm?"}
-    Check -->|Yes| LLM["Cloudflare Workers AI<br/>(validator + retry)"]
-    Check -->|No| FB["Deterministic Fallback<br/>(0 neurons burned)"]
-    LLM --> Save["ai_commentary<br/>+ WS broadcast"]
+    Q --> Check{"Active viewer<br/>or REST warm?"}
+    Check -->|Yes| Single["Single-ball AI template<br/>(Cloudflare Granite)"]
+    Check -->|No| Batch["6-ball micro-batch template<br/>(AI_IDLE_MODE=batch)"]
+    Single --> Guard{"Placeholder guard<br/>(BOWLER/BATTER/OUTCOME)"}
+    Batch --> Guard
+    Guard -->|Pass| Render["Inject engine outcome + score"]
+    Guard -->|"Reject / quota cap"| FB["Deterministic Fallback<br/>(source: fallback)"]
+    Render --> Save["ai_commentary<br/>+ WS broadcast"]
     FB --> Save
 ```
 
@@ -99,6 +103,7 @@ Implemented in [`backend/src/db/retention.ts`](backend/src/db/retention.ts), exe
 | **Atomic prediction locking** | `FOR UPDATE` row lock + unique constraint; delivery 1 (including wide/no-ball) locks the over |
 | **Distributed chat rate limit** | Atomic Redis sorted-set Lua script (`5 msgs / rolling 10s` -> HTTP `429`) |
 | **Zero-budget AI isolation** | `AI_IDLE_MODE=batch` (6-ball micro-batches, `12s` timeout) keeps AI commentary live inside `AI_DAILY_NEURON_BUDGET=9500`; BullMQ isolates latency from live score delivery |
+| **Offline PWA & wicket push** | Vite build stamps every hashed asset into `dist/sw.js` (strict nav-only HTML fallback); `simulator.ts` dispatches deduplicated VAPID Web Push alerts on wickets |
 
 ---
 
@@ -107,15 +112,24 @@ Implemented in [`backend/src/db/retention.ts`](backend/src/db/retention.ts), exe
 1. **PostgreSQL as source of truth over Redis Streams / Kafka:** Fewer moving parts inside a 1 GiB free-tier student VM (all 7 containers run in **~339 MiB RAM**) while guaranteeing strong ACID ordering and durable replay.
 2. **3-tier `Ask the Match` funnel over LLM-generated SQL:** Tier 1 runs 17 allowlisted parameterized intents (`0` neurons, `<2 ms`, safety/future blocks first); Tier 2 applies zero-cost slang & Optimal String Alignment fuzzy typo correction (e.g. `"wat is totl scroe"`, `"kholi stats"`); Tier 3 calls a compact grounded LLM (`~0.4` neurons, 15s cache, max 22 words, `source: 'ai'`, `verified: false`) only for casual/open-ended questions.
 3. **Placeholder-template AI commentary + batch mode (`AI_IDLE_MODE=batch`) + shared Redis 9,500-neuron cap:** LLM generates ONLY neutral phrasing with `{BOWLER}`, `{BATTER}`, and `{OUTCOME}` placeholders — verified against a strict word allowlist before the server injects authoritative player names, outcome, and score (making invented names like `"Faf"` or invented shots impossible). `api-1`, `api-2`, and `ai-worker` share a single Redis fractional UTC counter (`ai:neurons:YYYY-MM-DD`, `INCRBYFLOAT`) capped at `AI_DAILY_NEURON_BUDGET=9500`.
-4. **Deadline-scheduled simulator (`BALL_INTERVAL_MS=2500`):** Next tick delay compensates for DB/Redis commit duration so intervals stay tightly under 3 seconds with zero overlapping ticks.
+4. **Deadline-scheduled simulator (`BALL_INTERVAL_MS=2500`):** Next tick delay compensates for DB/Redis commit duration so intervals stay tightly under 3 seconds (`median 2,501 ms`, `p95 2,504 ms`, `max 2,684 ms`, `over3s: 0` live) with zero overlapping ticks.
 5. **Separate frontend `lastContiguousSeq` + gap-fill:** Initial WebSocket waits for history hydration and connects with `?since=<lastContiguousSeq>`; out-of-order arrivals are buffered and backfilled via `/api/matches/demo/balls?since=` without losing deliveries.
-4. **Fail-closed chat moderation (`503`) over silent bypass:** Never broadcasts unmoderated messages when an external AI provider is unreachable.
-5. **Native `ws` over Socket.IO:** Mandatory contract compatibility with standard WebSocket evaluators and minimal overhead (`250/250` live clients in **`37 ms` max** locally).
-6. **Known trade-offs:** A fan disconnected longer than `RETENTION_DAYS` (3 days) replays from the oldest retained `seq`; Auth/Ask rate limiters are in-memory per API replica (`trust proxy = 1` enabled behind Caddy); `POST /api/matches/:id/simulate` executes directly via PostgreSQL transaction.
+6. **Fail-closed chat moderation (`503`) over silent bypass:** Never broadcasts unmoderated messages when an external AI provider is unreachable.
+7. **Native `ws` over Socket.IO:** Mandatory contract compatibility with standard WebSocket evaluators and minimal overhead (`250/250` live clients in **`37 ms` max** locally; `65/65` live over public Azure HTTPS/WSS in **`261–327 ms`**).
+8. **Known trade-offs:** A fan disconnected longer than `RETENTION_DAYS` (**14 days**) replays from the oldest retained `seq`; Auth/Ask rate limiters are in-memory per API replica (`trust proxy = 1` enabled behind Caddy); `POST /api/matches/:id/simulate` executes directly via PostgreSQL transaction.
 
 ---
 
-## 6. Measured Live Docker Performance (`http://127.0.0.1`)
+## 6. Measured Performance
+
+### Public Azure Deployment (`https://krikbuzz-live.indonesiacentral.cloudapp.azure.com`)
+
+| Test | Clients | Delivered | Dup / Gap | Live Avg | Live Max |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Steady live (India ↔ Indonesia) | `65` | `390/390` | `0 / 0` | `270–314 ms` | **`327 ms`** *(live balls `seq 35586–35590`; initial connect-batch replay `seq 35585` included in `390/390`)* |
+| Simulator cadence (last `99` balls) | — | — | `0` over 3s | `median 2,501 ms` | `2,684 ms` |
+
+### Local 7-Container Docker Compose (`http://127.0.0.1`)
 
 | Test | Clients | Delivered | Dup / Gap | Avg | P95 | Max |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -123,4 +137,4 @@ Implemented in [`backend/src/db/retention.ts`](backend/src/db/retention.ts), exe
 | Reconnect storm (30 dropped) | `60` | `420/420` | `0 / 0` | `15.3 ms` | `29 ms` | **`30 ms`** |
 | Scaled live | `250` | `1,250/1,250` | `0 / 0` | `21.9 ms` | `34 ms` | **`37 ms`** |
 
-Re-run anytime via `cd backend && npm run probe:live -- --url https://<your-domain> --clients 60 --rounds 10`.
+Re-run anytime via `cd backend && npm run probe:live -- --url https://krikbuzz-live.indonesiacentral.cloudapp.azure.com --clients 65 --rounds 6`.
